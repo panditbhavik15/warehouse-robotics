@@ -92,6 +92,27 @@ class SafetyGateTests(unittest.TestCase):
         r = evaluate(healthy(), now=100.5, heartbeat_timeout=0.5)
         self.assertEqual(r.verdict, Verdict.ALLOW)
 
+    def test_nan_stamp_denies(self):
+        r = evaluate(healthy(stamp=float("nan")), now=100.0)
+        self.assertEqual(r.verdict, Verdict.DENY)
+        self.assertIn("heartbeat_stale", r.reasons)
+
+    def test_non_finite_stamp_or_clock_denies(self):
+        for stamp, now in (
+            (float("inf"), 100.0),
+            (float("-inf"), 100.0),
+            (100.0, float("nan")),
+            (100.0, float("inf")),
+        ):
+            with self.subTest(stamp=stamp, now=now):
+                r = evaluate(healthy(stamp=stamp), now=now)
+                self.assertEqual(r.verdict, Verdict.DENY)
+                self.assertIn("heartbeat_stale", r.reasons)
+
+    def test_nan_timeout_denies(self):
+        r = evaluate(healthy(), now=100.0, heartbeat_timeout=float("nan"))
+        self.assertEqual(r.verdict, Verdict.DENY)
+
 
 if __name__ == "__main__":
     unittest.main()
