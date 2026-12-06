@@ -114,6 +114,13 @@ def main(argv: list[str] | None = None) -> int:
         "checksums existed (it is re-written with a checksum on the next save)",
     )
     parser.add_argument(
+        "--max-terminal-orders",
+        type=int,
+        default=None,
+        help="retention: keep at most this many finished orders (and their "
+        "idempotency keys); default keeps everything",
+    )
+    parser.add_argument(
         "--self-check",
         action="store_true",
         help="serve briefly, request /health over loopback, then exit",
@@ -153,6 +160,7 @@ def main(argv: list[str] | None = None) -> int:
         coordinator,
         state_path=str(args.state_file) if args.state_file else None,
         allow_client_time=not args.server_clock_only,
+        max_terminal_orders=args.max_terminal_orders,
     )
 
     try:

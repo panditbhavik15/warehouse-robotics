@@ -20,7 +20,8 @@ Contract (all under ``/api/v1``):
 ``GET  /health``              Liveness and facility map version.
 ``GET  /facility``            Facility summary (version, frame, counts).
 ``POST /orders``              Submit an order; requires ``Idempotency-Key``.
-``GET  /orders``              List orders, optional ``?state=`` filter.
+``GET  /orders``              List orders, optional ``?state=`` filter and
+                              ``?limit=`` (1-1000) / ``?offset=`` paging.
 ``GET  /orders/{id}``         One order.
 ``POST /orders/{id}/outcome`` Report a pick/drop outcome (true|false|null).
 ``POST /orders/{id}/verification``
@@ -124,7 +125,11 @@ class OrderService:
         order_prefix: str = "ord",
         state_path: str | None = None,
         allow_client_time: bool = True,
+        max_terminal_orders: int | None = None,
     ) -> None:
+        # Retention: keep at most this many finished orders in memory and in
+        # the state file (None keeps everything).
+        self.max_terminal_orders = max_terminal_orders
         # ``allow_client_time`` keeps the simulator/test contract where callers
         # supply ``time``. Deployments that face untrusted clients should pass
         # False so every timestamp comes from the service clock.
@@ -144,6 +149,11 @@ class OrderService:
         }
 
     def _persist(self) -> None:
+        if self.max_terminal_orders is not None:
+            removed = self.coordinator.prune_terminal(self.max_terminal_orders)
+            if removed:
+                remaining = {o.idempotency_key for o in self.coordinator.orders}
+                self._keys = {k: v for k, v in self._keys.items() if k in remaining}
         if self._state_path is not None:
             save_state(self.coordinator, self._state_path)
 
@@ -911,7 +921,22 @@ class FleetApiHandler(BaseHTTPRequestHandler):
     ) -> dict[str, Any]:
         state = query.get("state", [None])[0]
         orders = self.service.orders(state)
-        return {"orders": orders, "count": len(orders)}
+        total = len(orders)
+
+        def _page(name: str, default: int | None) -> int | None:
+            raw = query.get(name, [None])[0]
+            if raw is None:
+                return default
+            if not raw.isdigit():
+                raise ApiError(400, "INVALID_REQUEST", f"'{name}' must be a non-negative integer")
+            return int(raw)
+
+        offset = _page("offset", 0) or 0
+        limit = _page("limit", None)
+        if limit is not None and not 1 <= limit <= 1000:
+            raise ApiError(400, "INVALID_REQUEST", "'limit' must be between 1 and 1000")
+        orders = orders[offset:] if limit is None else orders[offset : offset + limit]
+        return {"orders": orders, "count": len(orders), "total": total, "offset": offset}
 
     def get_order(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
