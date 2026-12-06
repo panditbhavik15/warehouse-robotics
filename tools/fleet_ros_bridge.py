@@ -54,6 +54,7 @@ from valtoryn_facility.coordinator import FleetCoordinator, OrderState  # noqa: 
 from valtoryn_facility.dispatch import Capability, OrderRequest, RobotState  # noqa: E402
 from valtoryn_facility.exporters import vehicle_state  # noqa: E402
 from valtoryn_facility.facility_model import load_facility  # noqa: E402
+from valtoryn_facility.goal_tracker import ADVANCE, GIVE_UP, GoalTracker  # noqa: E402
 
 import valtoryn_interfaces.msg as iface_msgs  # noqa: E402
 import valtoryn_interfaces.srv as iface_srvs  # noqa: E402
@@ -147,10 +148,8 @@ class FleetBridge(Node):
         self._robots = {
             rid: {
                 "ns": ns,
-                "busy": False,
-                "target": None,
-                "fails": 0,
-                "retry_after": 0.0,
+                # goal lifecycle (generation-tagged events, timeout, retries)
+                "tracker": GoalTracker(timeout=GOAL_TIMEOUT),
             }
             for rid, _at, ns in robots
         }
@@ -341,7 +340,7 @@ class FleetBridge(Node):
                 last_node_sequence_id=last_seq,
                 position=self._odom_pose.get(robot_id),
                 battery=robot.battery,
-                driving=state["busy"],
+                driving=state["tracker"].busy,
                 charging=charge is not None and charge.docked,
                 header_id=0,
                 timestamp=datetime.now(timezone.utc).strftime(
@@ -375,108 +374,162 @@ class FleetBridge(Node):
             if self.coordinator.active_order(robot_id) is None:
                 self.coordinator.maybe_send_to_charge(robot_id, t=t)
         for robot_id, state in self._robots.items():
-            robot = self.coordinator.robots[robot_id]
             if robot_id in self.coordinator.offline:
                 continue
             order = self.coordinator.active_order(robot_id)
-            if order is not None:
+            if order is not None or robot_id in self.coordinator.charge_tasks:
                 self._drive_route(robot_id, state)
-            elif robot_id in self.coordinator.charge_tasks:
-                self._drive_route(robot_id, state)
+            elif state["tracker"].busy:
+                # The order/charge task ended or was aborted elsewhere while a
+                # goal was still in flight: stop that goal.
+                self._cancel_goal(robot_id, "no active order or charge task")
+
+    def _cancel_goal(self, robot_id: str, reason: str) -> None:
+        """Abandon the in-flight goal (late events are ignored) and cancel it."""
+        goal = self._robots[robot_id]["tracker"].abandon()
+        if goal is None:
+            return
+        self.get_logger().warn(
+            f"{robot_id}: cancelling goal -> {goal.target} ({reason})"
+        )
+        if goal.handle is not None:
+            try:
+                goal.handle.cancel_goal_async()
+            except Exception as exc:  # noqa: BLE001
+                self.get_logger().error(f"{robot_id}: goal cancel failed: {exc}")
 
     def _drive_route(self, robot_id: str, state: dict) -> None:
+        tracker: GoalTracker = state["tracker"]
         route = self.coordinator.routes.get(robot_id)
         if route is None:
+            self._cancel_goal(robot_id, "route released")
             return
         index = self.coordinator.route_index[robot_id]
+        order = self.coordinator.active_order(robot_id)
+        order_id = order.order_id if order is not None else None
+        expected = route[index + 1] if index + 1 < len(route) else None
+        goal = tracker.current
+        if goal is not None and (goal.order_id != order_id or goal.target != expected):
+            # The route moved on (or the order changed) under the goal.
+            self._cancel_goal(robot_id, "goal no longer matches the route")
+        now = time.monotonic()
+        expired = tracker.expire(now)
+        if expired is not None:
+            if expired.goal.handle is not None:
+                try:
+                    expired.goal.handle.cancel_goal_async()
+                except Exception as exc:  # noqa: BLE001
+                    self.get_logger().error(f"{robot_id}: goal cancel failed: {exc}")
+            self._handle_resolution(robot_id, expired)
+            return
         if index >= len(route) - 1:
             # Last node reached: finish order or leave the docked charger be.
-            order = self.coordinator.active_order(robot_id)
             if order is not None:
                 self.coordinator.complete_route(robot_id, t=self._now())
                 self.get_logger().info(
                     f"{order.order_id} route complete on {robot_id}"
                 )
-            state["busy"] = False
-            state["target"] = None
+            return
+        if tracker.busy or not tracker.can_send(now):
+            return  # goal in flight, or backing off after a failed one
+        client = self._goal_clients[robot_id]
+        if not client.server_is_ready():  # non-blocking: never stall the executor
+            self.get_logger().warn(
+                f"{robot_id}: action server not ready", throttle_duration_sec=5.0
+            )
             return
         target_node = route[index + 1]
-        if state["busy"]:
-            return  # a goal is already in flight
-        if time.monotonic() < state["retry_after"]:
-            return  # backoff after an aborted goal
         node = self.facility.nodes[target_node]
-        goal = NavigateToPose.Goal()
-        goal.pose.header.frame_id = self.facility.frame
-        goal.pose.header.stamp = self.get_clock().now().to_msg()
-        goal.pose.pose.position.x = node.pose.x
-        goal.pose.pose.position.y = node.pose.y
-        goal.pose.pose.orientation.z = math.sin(node.pose.theta / 2.0)
-        goal.pose.pose.orientation.w = math.cos(node.pose.theta / 2.0)
-        client = self._goal_clients[robot_id]
-        if not client.wait_for_server(timeout_sec=2.0):
-            self.get_logger().warn(f"{robot_id}: action server not ready")
-            return
-        state["target"] = target_node
-        state["busy"] = True
-        client.send_goal_async(goal).add_done_callback(
-            lambda fut, rid=robot_id: self._goal_done(rid, fut)
+        nav_goal = NavigateToPose.Goal()
+        nav_goal.pose.header.frame_id = self.facility.frame
+        nav_goal.pose.header.stamp = self.get_clock().now().to_msg()
+        nav_goal.pose.pose.position.x = node.pose.x
+        nav_goal.pose.pose.position.y = node.pose.y
+        nav_goal.pose.pose.orientation.z = math.sin(node.pose.theta / 2.0)
+        nav_goal.pose.pose.orientation.w = math.cos(node.pose.theta / 2.0)
+        leg = tracker.begin(target_node, order_id, now)
+        client.send_goal_async(nav_goal).add_done_callback(
+            lambda fut, rid=robot_id, gen=leg.generation: self._goal_done(rid, gen, fut)
         )
         self.get_logger().info(f"{robot_id}: goal -> {target_node}")
 
-    def _goal_done(self, robot_id: str, future) -> None:
+    def _goal_done(self, robot_id: str, generation: int, future) -> None:
+        """The action server answered the goal request (accepted or not)."""
+        tracker: GoalTracker = self._robots[robot_id]["tracker"]
+        now = time.monotonic()
         try:
             handle = future.result()
-            result_future = handle.get_result_async()
-            result_future.add_done_callback(
-                lambda rf, rid=robot_id: self._goal_result(rid, rf)
+        except Exception as exc:  # noqa: BLE001
+            self._handle_resolution(
+                robot_id,
+                tracker.send_failed(generation, now, f"{type(exc).__name__}: {exc}"),
             )
-        except Exception as exc:
-            self.get_logger().error(f"{robot_id}: goal send failed: {exc}")
+            return
+        if not getattr(handle, "accepted", False):
+            self._handle_resolution(robot_id, tracker.rejected(generation, now))
+            return
+        if not tracker.attach_handle(generation, handle):
+            # The goal was abandoned while the request was in flight: cancel
+            # the orphan so Nav2 does not keep driving it.
+            try:
+                handle.cancel_goal_async()
+            except Exception as exc:  # noqa: BLE001
+                self.get_logger().error(f"{robot_id}: orphan goal cancel failed: {exc}")
+            return
+        try:
+            handle.get_result_async().add_done_callback(
+                lambda rf, rid=robot_id, gen=generation: self._goal_result(rid, gen, rf)
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._handle_resolution(
+                robot_id,
+                tracker.result_failed(generation, now, f"{type(exc).__name__}: {exc}"),
+            )
 
-    def _goal_result(self, robot_id: str, future) -> None:
+    def _goal_result(self, robot_id: str, generation: int, future) -> None:
+        tracker: GoalTracker = self._robots[robot_id]["tracker"]
+        now = time.monotonic()
         try:
             status = future.result().status
-        except Exception as exc:
-            self.get_logger().error(f"{robot_id}: goal result error: {exc}")
-            return
-        target = self._robots[robot_id]["target"]
-        robot_state = self._robots[robot_id]
-        robot_state["target"] = None
-        robot_state["busy"] = False
-        # action_msgs GoalStatus: 4 == STATUS_SUCCEEDED
-        if status != 4:
-            robot_state["fails"] += 1
-            # Exponential-ish backoff; instant re-sends just abort again.
-            robot_state["retry_after"] = time.monotonic() + 2.0 * robot_state["fails"]
-            self.get_logger().warn(
-                f"{robot_id}: goal to {target} ended status={status} "
-                f"(failure {robot_state['fails']}/5)"
+        except Exception as exc:  # noqa: BLE001
+            resolution = tracker.result_failed(
+                generation, now, f"{type(exc).__name__}: {exc}"
             )
-            # Nav2 aborts are often transient (controller recovery). Retry
-            # the same leg a few times before failing the whole order.
-            if robot_state["fails"] >= 5:
-                robot_state["fails"] = 0
-                robot_state["retry_after"] = 0.0
-                order = self.coordinator.active_order(robot_id)
-                if order is not None:
-                    try:
-                        self.coordinator.report_outcome(
-                            order.order_id, False, t=self._now()
-                        )
-                    except Exception as exc:
-                        self.get_logger().error(f"outcome report failed: {exc}")
+        else:
+            resolution = tracker.result(generation, status, now)
+        self._handle_resolution(robot_id, resolution)
+
+    def _handle_resolution(self, robot_id: str, resolution) -> None:
+        """Act on a goal outcome. ``None`` means a stale event: ignore it."""
+        if resolution is None:
             return
-        robot_state["fails"] = 0
-        robot_state["retry_after"] = 0.0
-        try:
-            self.coordinator.advance_to(robot_id, target, t=self._now())
-        except Exception as exc:
-            self.get_logger().error(f"{robot_id}: advance_to failed: {exc}")
+        goal = resolution.goal
+        order = self.coordinator.active_order(robot_id)
+        order_id = order.order_id if order is not None else None
+        if resolution.kind == ADVANCE:
+            if goal.order_id != order_id:
+                self.get_logger().warn(
+                    f"{robot_id}: ignoring arrival at {goal.target}; its order "
+                    "is no longer active"
+                )
+                return
+            try:
+                self.coordinator.advance_to(robot_id, goal.target, t=self._now())
+            except Exception as exc:  # noqa: BLE001
+                self.get_logger().error(f"{robot_id}: advance_to failed: {exc}")
+                return
+            self.get_logger().info(f"{robot_id}: reached {goal.target}")
             return
-        # Approximate battery drain from edge length is omitted here; the
-        # coordinator exposes consume_distance for callers that have it.
-        self.get_logger().info(f"{robot_id}: reached {target}")
+        failures = self._robots[robot_id]["tracker"].failures
+        self.get_logger().warn(
+            f"{robot_id}: goal to {goal.target} failed ({resolution.reason}); "
+            f"{'giving up' if resolution.kind == GIVE_UP else f'retry, failure {failures}'}"
+        )
+        if resolution.kind == GIVE_UP and order is not None and goal.order_id == order_id:
+            try:
+                self.coordinator.report_outcome(order.order_id, False, t=self._now())
+            except Exception as exc:  # noqa: BLE001
+                self.get_logger().error(f"outcome report failed: {exc}")
 
 
 def parse_robot(spec: str) -> tuple[str, str, str]:

@@ -177,6 +177,14 @@ def segment_enters_polygon(
     return False
 
 
+@dataclass(frozen=True)
+class _ZoneState:
+    signature: tuple
+    traversable: dict[str, bool]
+    speed: dict[str, float]
+    blocked_nodes: frozenset[str]
+
+
 @dataclass
 class FacilityMap:
     schema_version: str
@@ -189,6 +197,9 @@ class FacilityMap:
     zones: dict[str, FacilityZone]
     assets: dict[str, FacilityAsset]
     raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
+    # Derived zone data (lane traversability/speed, blocked nodes), rebuilt only
+    # when the facility's nodes/edges/zones change. See ``_zone_state``.
+    _zone_cache: Any = field(default=None, init=False, repr=False, compare=False)
 
     # ---- construction -------------------------------------------------
     @classmethod
@@ -359,37 +370,79 @@ class FacilityMap:
             if z.active and segment_enters_polygon(start, end, z.polygon)
         ]
 
+    def _zone_signature(self) -> tuple:
+        """Cheap identity signature of everything the zone data derives from."""
+        return (
+            self.default_speed,
+            tuple(map(id, self.zones.values())),
+            tuple(map(id, self.nodes.values())),
+            tuple(map(id, self.edges.values())),
+        )
+
+    def _zone_state(self) -> "_ZoneState":
+        """Lane traversability, lane speeds and blocked nodes, cached.
+
+        These depend only on the nodes, edges and zones (zone/edge/node
+        objects are immutable, so replacing one changes the signature). They
+        used to be recomputed - O(lanes x zones) - on every routing call."""
+        signature = self._zone_signature()
+        cache = self._zone_cache
+        if cache is not None and cache.signature == signature:
+            return cache
+        traversable: dict[str, bool] = {}
+        speed: dict[str, float] = {}
+        for edge in self.edges.values():
+            if edge.start_node not in self.nodes or edge.end_node not in self.nodes:
+                continue  # structurally broken lane: validate() reports it
+            zones = self.zones_on_edge(edge)
+            traversable[edge.id] = not any(
+                z.zone_type in TRAVERSAL_BLOCKING_ZONE_TYPES
+                or z.zone_type in NO_ENTRY_ZONE_TYPES
+                for z in zones
+            )
+            base = edge.max_velocity if edge.max_velocity is not None else self.default_speed
+            limits = [
+                z.speed_limit
+                for z in zones
+                if z.zone_type in SPEED_ZONE_TYPES and z.speed_limit
+            ]
+            speed[edge.id] = min(base, min(limits)) if limits else base
+        blocked: set[str] = set()
+        for node in self.nodes.values():
+            for zone in self.zones_at(node.pose.x, node.pose.y):
+                if zone.zone_type in NO_ENTRY_ZONE_TYPES:
+                    blocked.add(node.id)
+                    break
+        self._zone_cache = _ZoneState(signature, traversable, speed, frozenset(blocked))
+        return self._zone_cache
+
     def is_traversable(self, edge: FacilityEdge) -> bool:
         """A lane is unusable if any part of it enters a blocked/keep-out zone."""
-        for zone in self.zones_on_edge(edge):
-            if (
-                zone.zone_type in TRAVERSAL_BLOCKING_ZONE_TYPES
-                or zone.zone_type in NO_ENTRY_ZONE_TYPES
-            ):
-                return False
-        return True
+        known = self._zone_state().traversable.get(edge.id)
+        if known is not None and self.edges.get(edge.id) is edge:
+            return known
+        return not any(
+            z.zone_type in TRAVERSAL_BLOCKING_ZONE_TYPES
+            or z.zone_type in NO_ENTRY_ZONE_TYPES
+            for z in self.zones_on_edge(edge)
+        )
 
     def effective_speed(self, edge: FacilityEdge) -> float:
         """Edge speed capped by the slowest active speed-limit zone on the lane."""
+        known = self._zone_state().speed.get(edge.id)
+        if known is not None and self.edges.get(edge.id) is edge:
+            return known
         speed = edge.max_velocity if edge.max_velocity is not None else self.default_speed
         limits = [
             z.speed_limit
             for z in self.zones_on_edge(edge)
             if z.zone_type in SPEED_ZONE_TYPES and z.speed_limit
         ]
-        if limits:
-            speed = min(speed, min(limits))
-        return speed
+        return min(speed, min(limits)) if limits else speed
 
     def blocked_nodes(self) -> set[str]:
         """Nodes that sit inside an active keep-out or blocked zone."""
-        out: set[str] = set()
-        for node in self.nodes.values():
-            for zone in self.zones_at(node.pose.x, node.pose.y):
-                if zone.zone_type in NO_ENTRY_ZONE_TYPES:
-                    out.add(node.id)
-                    break
-        return out
+        return set(self._zone_state().blocked_nodes)
 
     def routing_blocked_nodes(self) -> set[str]:
         """Nodes unavailable for routing: those inside a no-entry zone.

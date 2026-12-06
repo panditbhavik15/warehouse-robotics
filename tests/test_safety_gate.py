@@ -19,6 +19,7 @@ from valtoryn_safety.safety_gate import (  # noqa: E402
     SafetySnapshot,
     Verdict,
     evaluate,
+    stamp_from_message_age,
 )
 
 
@@ -112,6 +113,40 @@ class SafetyGateTests(unittest.TestCase):
     def test_nan_timeout_denies(self):
         r = evaluate(healthy(), now=100.0, heartbeat_timeout=float("nan"))
         self.assertEqual(r.verdict, Verdict.DENY)
+
+
+class MessageAgeTests(unittest.TestCase):
+    """Issue #87: freshness must come from the message stamp, not receipt."""
+
+    def snap(self, receipt, age):
+        return healthy(stamp=stamp_from_message_age(receipt, age))
+
+    def test_fresh_message_is_allowed(self):
+        r = evaluate(self.snap(100.0, 0.02), now=100.0)
+        self.assertEqual(r.verdict, Verdict.ALLOW)
+
+    def test_replayed_old_message_is_denied_even_though_just_received(self):
+        # e.g. a latched TRANSIENT_LOCAL sample from a safety domain that died
+        # 30 s ago, delivered to a freshly started monitor "now"
+        r = evaluate(self.snap(100.0, 30.0), now=100.0)
+        self.assertEqual(r.verdict, Verdict.DENY)
+        self.assertIn("heartbeat_stale", r.reasons)
+
+    def test_message_stamped_in_the_future_is_denied(self):
+        r = evaluate(self.snap(100.0, -5.0), now=100.0)
+        self.assertEqual(r.verdict, Verdict.DENY)
+
+    def test_unset_or_non_finite_age_is_denied(self):
+        for age in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(age=age):
+                r = evaluate(self.snap(100.0, age), now=100.0)
+                self.assertEqual(r.verdict, Verdict.DENY)
+
+    def test_age_is_measured_from_production_time(self):
+        stamp = stamp_from_message_age(100.0, 0.3)
+        self.assertAlmostEqual(stamp, 99.7)
+        self.assertEqual(evaluate(healthy(stamp=stamp), now=100.1).verdict, Verdict.ALLOW)
+        self.assertEqual(evaluate(healthy(stamp=stamp), now=100.4).verdict, Verdict.DENY)
 
 
 if __name__ == "__main__":

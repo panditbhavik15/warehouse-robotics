@@ -33,7 +33,7 @@ CI results apply to the tested software revision and environment. They are not e
 
 **Do not use this repository as a production or safety-rated robot controller.**
 
-The current drive daemon supports its virtual CAN bus and virtual CiA 402 drives. The physical SocketCAN/CiA 402 adapter is not implemented end-to-end; the daemon rejects SocketCAN requests rather than pretending that virtual drive objects are physical drives. The C++ ROS hardware plugin's daemon client does not change that limitation.
+The drive daemon hosts virtual CiA 402 drives on its virtual CAN bus. The repository also contains a software CiA 402 master and a python-can SocketCAN transport; they are exercised only against the virtual bus (simulated, E1) and have **never been run against a physical drive** or CAN adapter, the per-drive EDS mapping is a placeholder, and there is no physical safety channel. The daemon therefore refuses a `socketcan:` bus unless `--allow-unvalidated-physical-bus` is given, and doing so is for supervised bench bring-up only (see `docs/engineering/CAN_BENCH_VALIDATION.md`). The C++ ROS hardware plugin's daemon client does not change that limitation.
 
 The safety-gate code is software-side groundwork only. It does not replace an independent safety controller, protective scanner, emergency-stop circuit, STO, risk assessment, or qualified conformity assessment. The behavior-tree docking and payload pick/drop nodes intentionally fail closed because the corresponding physical mechanisms have not been implemented and validated.
 

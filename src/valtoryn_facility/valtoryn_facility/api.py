@@ -31,7 +31,8 @@ Contract (all under ``/api/v1``):
 ``POST /robots/{id}/position``
                               Robot gateway callback: reached a route node.
 ``POST /robots/{id}/completed``
-                              Robot gateway callback: route finished.
+                              Robot gateway callback: route finished (409
+                              ROUTE_NOT_FINISHED until the final node is reported).
 ``POST /robots/{id}/connectivity``
                               Robot gateway callback: link lost/restored.
 ``GET  /snapshot``            Full coordinator snapshot.
@@ -57,12 +58,13 @@ import ssl
 import sys
 import threading
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
-from .coordinator import FleetCoordinator, Order, OrderState
+from .coordinator import FleetCoordinator, IdempotencyConflict, Order, OrderState
 from .dispatch import OrderRequest, RobotState
 from .facility_model import FacilityMap
 from .state_io import save_state
@@ -343,8 +345,18 @@ class OrderService:
                 require_verified=require_verified,
                 priority=priority,
             )
+            existing_id = self._keys.get(key)
+            if order_id and existing_id is not None and existing_id != order_id:
+                raise ApiError(
+                    409,
+                    "IDEMPOTENCY_KEY_REUSED",
+                    f"idempotency key {key!r} belongs to order {existing_id!r}, "
+                    f"not {order_id!r}",
+                )
             try:
                 order = self.coordinator.submit(request, self._time(body))
+            except IdempotencyConflict as exc:
+                raise ApiError(409, "IDEMPOTENCY_KEY_REUSED", str(exc)) from exc
             except ValueError as exc:
                 raise ApiError(409, "ORDER_CONFLICT", str(exc)) from exc
             if created:
@@ -448,7 +460,10 @@ class OrderService:
                     "NO_ACTIVE_ORDER",
                     f"robot {robot_id!r} has no order in progress",
                 )
-            order = self.coordinator.complete_route(robot_id, self._time(body))
+            try:
+                order = self.coordinator.complete_route(robot_id, self._time(body))
+            except ValueError as exc:
+                raise ApiError(409, "ROUTE_NOT_FINISHED", str(exc)) from exc
             self._persist()
             if order is None:
                 # The released base completed while the robot is offline; the
@@ -566,16 +581,22 @@ class FleetApiHandler(BaseHTTPRequestHandler):
             return False
 
     def _audit(self, status: int) -> None:
-        """Append one JSON line per request to the audit log, if configured."""
+        """Append one JSON line per request to the audit log, if configured.
+
+        Every outcome is recorded (2xx, 4xx, 401, 429, 5xx) with the
+        authentication result and a request id, so failed authentication and
+        rate limiting leave a trace. The query string is not logged."""
         path = getattr(self.server, "audit_log_path", None)
         if path is None:
             return
         entry = {
             "ts": round(time.time(), 3),
+            "request_id": getattr(self, "_request_id", ""),
             "client": self.client_address[0],
             "method": self.command,
-            "path": self.path,
+            "path": urlparse(self.path).path,
             "status": status,
+            "auth": getattr(self, "_auth_state", "unknown"),
         }
         try:
             with self.server._audit_lock:  # type: ignore[attr-defined]
@@ -587,18 +608,22 @@ class FleetApiHandler(BaseHTTPRequestHandler):
     def _authenticated(self) -> bool:
         token = self.auth_token
         if token is None:
+            self._auth_state = "disabled"
             return True
         path = urlparse(self.path).path
         if path.rstrip("/") == f"{API_PREFIX}/health":
+            self._auth_state = "exempt"
             return True  # liveness stays open for load balancers/probes
         header = self.headers.get("Authorization", "")
         expected = f"Bearer {token}"
         # Compare bytes: hmac.compare_digest raises TypeError for str operands
         # containing non-ASCII characters, which a client controls.
-        return hmac.compare_digest(
+        ok = hmac.compare_digest(
             header.encode("utf-8", "surrogateescape"),
             expected.encode("utf-8", "surrogateescape"),
         )
+        self._auth_state = "ok" if ok else "denied"
+        return ok
 
     # ---- plumbing -----------------------------------------------------
     def log_message(self, format: str, *args: Any) -> None:
@@ -622,11 +647,17 @@ class FleetApiHandler(BaseHTTPRequestHandler):
     ) -> None:
         body = json.dumps(payload, indent=2, default=str).encode("utf-8") + b"\n"
         headers = dict(headers or {})
+        request_id = getattr(self, "_request_id", "")
+        if request_id:
+            headers["X-Request-Id"] = request_id
         if self._request_body_unread():
             # An unread body would be parsed as the next request on a
             # keep-alive connection (request desync): close instead.
             self.close_connection = True
             headers["Connection"] = "close"
+        # Record the outcome before replying so the log is complete by the
+        # time the client sees the response.
+        self._audit(status)
         try:
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -679,6 +710,8 @@ class FleetApiHandler(BaseHTTPRequestHandler):
 
     def _route(self, method: str) -> None:
         self._body_read = False  # per-request (handler is reused on keep-alive)
+        self._request_id = uuid.uuid4().hex[:16]
+        self._auth_state = "none"
         if self._rate_limited():
             self._send(
                 429,
@@ -724,13 +757,23 @@ class FleetApiHandler(BaseHTTPRequestHandler):
             except ApiError as exc:
                 self._send(exc.status, exc.payload())
                 return
-            except Exception as exc:  # pragma: no cover - defensive
+            except Exception as exc:
+                # Log the details server-side; the client only gets a generic
+                # message and a correlation id (exception text can contain
+                # filesystem paths or internal state).
+                log = getattr(self.server, "log", None)
+                if log is not None:
+                    log(
+                        f"request {self._request_id} failed: "
+                        f"{type(exc).__name__}: {exc}"
+                    )
                 self._send(
                     500,
                     {
                         "error": {
                             "code": "INTERNAL_ERROR",
-                            "detail": f"{type(exc).__name__}: {exc}",
+                            "detail": "internal server error; quote request id "
+                            f"{self._request_id} when reporting it",
                         }
                     },
                 )
@@ -739,7 +782,6 @@ class FleetApiHandler(BaseHTTPRequestHandler):
                 status, payload = result
             else:
                 status, payload = 200, result
-            self._audit(int(status))
             self._send(int(status), payload)
             return
 

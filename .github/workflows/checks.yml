@@ -6,9 +6,19 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Least privilege: these jobs only read the repository.
+permissions:
+  contents: read
+
+# A newer push to the same PR/branch supersedes an in-flight run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   static-and-unit-checks:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -17,7 +27,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install config-validator dependencies
-        run: pip install pyyaml jsonschema
+        run: pip install -r requirements-ci.txt
 
       - name: Documentation checks
         run: python tools/check_docs.py
@@ -75,6 +85,7 @@ jobs:
 
   ros-jazzy-build-and-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     container:
       image: osrf/ros:jazzy-desktop
     env:
@@ -103,6 +114,7 @@ jobs:
   gazebo-harmonic-nav2-simulation:
     needs: [ros-jazzy-build-and-test]
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     container:
       image: osrf/ros:jazzy-desktop
     env:
