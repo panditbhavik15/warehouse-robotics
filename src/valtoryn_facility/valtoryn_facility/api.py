@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import math
 import os
 import re
 import ssl
@@ -118,7 +119,12 @@ class OrderService:
         clock: Callable[[], float] | None = None,
         order_prefix: str = "ord",
         state_path: str | None = None,
+        allow_client_time: bool = True,
     ) -> None:
+        # ``allow_client_time`` keeps the simulator/test contract where callers
+        # supply ``time``. Deployments that face untrusted clients should pass
+        # False so every timestamp comes from the service clock.
+        self.allow_client_time = allow_client_time
         self.facility = facility
         self.coordinator = coordinator
         self._clock = clock or time.monotonic
@@ -144,9 +150,17 @@ class OrderService:
     def _time(self, body: dict[str, Any]) -> float:
         if "time" not in body:
             return self.now()
+        if not self.allow_client_time:
+            raise ApiError(
+                400,
+                "INVALID_REQUEST",
+                "'time' is not accepted; timestamps come from the server clock",
+            )
         value = body["time"]
-        if not _is_number(value):
-            raise ApiError(400, "INVALID_REQUEST", "'time' must be a number")
+        if not _is_number(value) or not math.isfinite(value):
+            raise ApiError(
+                400, "INVALID_REQUEST", "'time' must be a finite number"
+            )
         return float(value)
 
     def _order(self, order_id: str) -> Order:
