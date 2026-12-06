@@ -584,6 +584,14 @@ class FleetApiHandler(BaseHTTPRequestHandler):
         if log is not None:
             log(format % args)
 
+    def _request_body_unread(self) -> bool:
+        """True if the client announced a body that has not been consumed."""
+        if getattr(self, "_body_read", False):
+            return False
+        length = (self.headers.get("Content-Length") or "").strip()
+        has_length = length not in ("", "0")
+        return has_length or self.headers.get("Transfer-Encoding") is not None
+
     def _send(
         self,
         status: int,
@@ -591,12 +599,18 @@ class FleetApiHandler(BaseHTTPRequestHandler):
         headers: dict[str, str] | None = None,
     ) -> None:
         body = json.dumps(payload, indent=2, default=str).encode("utf-8") + b"\n"
+        headers = dict(headers or {})
+        if self._request_body_unread():
+            # An unread body would be parsed as the next request on a
+            # keep-alive connection (request desync): close instead.
+            self.close_connection = True
+            headers["Connection"] = "close"
         try:
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
-            for name, value in (headers or {}).items():
+            for name, value in headers.items():
                 self.send_header(name, value)
             self.end_headers()
             if self.command != "HEAD":
@@ -605,6 +619,13 @@ class FleetApiHandler(BaseHTTPRequestHandler):
             pass
 
     def _read_json(self) -> dict[str, Any]:
+        if self.headers.get("Transfer-Encoding") is not None:
+            raise ApiError(
+                411,
+                "LENGTH_REQUIRED",
+                "chunked/transfer-encoded request bodies are not supported; "
+                "send a Content-Length",
+            )
         raw_length = self.headers.get("Content-Length")
         if not raw_length:
             return {}
@@ -621,6 +642,7 @@ class FleetApiHandler(BaseHTTPRequestHandler):
                 f"request body exceeds {MAX_BODY_BYTES} bytes",
             )
         raw = self.rfile.read(length)
+        self._body_read = True
         if not raw.strip():
             return {}
         try:
@@ -634,6 +656,7 @@ class FleetApiHandler(BaseHTTPRequestHandler):
         return document
 
     def _route(self, method: str) -> None:
+        self._body_read = False  # per-request (handler is reused on keep-alive)
         if self._rate_limited():
             self._send(
                 429,
