@@ -77,9 +77,18 @@ class DriveDaemon:
         eds: list[DriveEds] | None = None,
         bus=None,
         master: bool | None = None,
+        command_timeout: float | None = 0.5,
     ) -> None:
         self.bus = bus if bus is not None else open_bus(bus_spec, bitrate=bitrate)
         self.control_period = control_period
+        # Command watchdog: if non-zero velocity targets are active and no
+        # ``command`` arrives within this many seconds (the ROS client died,
+        # hung, or the link stalled), targets are forced to zero. None/0
+        # disables it (bench use only).
+        self.command_timeout = command_timeout if command_timeout else None
+        self._last_command_at: float | None = None
+        self._motion_commanded = False
+        self._watchdog_trips = 0
         self._eds = {e.name: e for e in (eds or [])}
         # A virtual bus hosts simulated slaves; any real transport means the
         # daemon is the CiA 402 master of drives it does not simulate.
@@ -159,12 +168,37 @@ class DriveDaemon:
                     drive.tick(self.control_period)
             except Exception as exc:  # noqa: BLE001 - latch any failure
                 self._latch_control_fault(exc)
+            self._check_command_watchdog()
             next_tick += self.control_period
             delay = next_tick - time.monotonic()
             if delay > 0:
                 time.sleep(delay)
             else:
                 next_tick = time.monotonic()
+
+    def _zero_targets(self) -> None:
+        """Force every joint's velocity target to zero (controlled stop)."""
+        with self._lock:
+            self._motion_commanded = False
+            for drive in self._joints.values():
+                try:
+                    if not isinstance(drive, PhysicalCiA402Drive):
+                        drive.set_target_velocity(0.0)
+                    if self._enabled and drive.state == CiA402State.OPERATION_ENABLED:
+                        self._send_rpdo(drive, co.CW_ENABLE_OPERATION, 0.0)
+                except Exception:  # noqa: BLE001 - keep zeroing the others
+                    pass
+
+    def _check_command_watchdog(self) -> None:
+        if (
+            self.command_timeout is None
+            or not self._motion_commanded
+            or self._last_command_at is None
+        ):
+            return
+        if time.monotonic() - self._last_command_at > self.command_timeout:
+            self._watchdog_trips += 1
+            self._zero_targets()
 
     def _latch_control_fault(self, exc: BaseException) -> None:
         """Fail closed after a control-loop exception.
@@ -271,6 +305,8 @@ class DriveDaemon:
                     raise ValueError(f"velocity for '{name}' must be finite")
                 prepared.append((name, velocity, drive))
 
+            self._last_command_at = time.monotonic()
+            self._motion_commanded = any(v != 0.0 for _n, v, _d in prepared)
             for _name, velocity, drive in prepared:
                 if isinstance(drive, PhysicalCiA402Drive):
                     # The drive holds the setpoint; RPDO1 is pushed below.
@@ -298,6 +334,7 @@ class DriveDaemon:
             "t": time.monotonic() - self._start_monotonic,
             "enabled": self._enabled,
             "control_fault": self._control_fault,
+            "watchdog_trips": self._watchdog_trips,
             "master": self._master,
             "drives": drives,
         }
@@ -349,6 +386,9 @@ class DriveDaemon:
             pass
         if conn in self._clients:
             self._clients.remove(conn)
+            # No stop-on-disconnect: some clients (tools, tests) open one
+            # connection per request. A vanished controller is caught by the
+            # command watchdog instead.
 
     def _handle(self, line: bytes) -> dict | None:
         try:

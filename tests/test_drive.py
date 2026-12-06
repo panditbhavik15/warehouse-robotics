@@ -233,6 +233,7 @@ class DaemonTests(unittest.TestCase):
                 JointSpec(name="wheel_right", node_id=3, max_velocity=5.0),
             ],
             control_period=0.005,
+            command_timeout=None,  # these tests issue one command then wait
         )
         cls.daemon.start_control_loop()
         import threading
