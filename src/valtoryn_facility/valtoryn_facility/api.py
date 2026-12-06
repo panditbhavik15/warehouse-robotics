@@ -60,7 +60,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from .coordinator import FleetCoordinator, Order, OrderState
 from .dispatch import OrderRequest, RobotState
@@ -70,6 +70,9 @@ from .state_io import save_state
 API_PREFIX = "/api/v1"
 API_VERSION = "v1"
 MAX_BODY_BYTES = 1 << 20
+# Client-chosen order ids appear in URL paths, logs and state files, so they are
+# restricted to a conservative, URL-safe alphabet.
+ORDER_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
 ROBOT_NOT_FOUND = "ROBOT_NOT_FOUND"
 ORDER_NOT_FOUND = "ORDER_NOT_FOUND"
 
@@ -320,6 +323,13 @@ class OrderService:
                 raise ApiError(400, "INVALID_REQUEST", "'priority' must be an integer")
 
             order_id = self._string(body, "order_id", required=False)
+            if order_id and not ORDER_ID_PATTERN.fullmatch(order_id):
+                raise ApiError(
+                    400,
+                    "INVALID_REQUEST",
+                    "'order_id' must be 1-64 characters from A-Z a-z 0-9 . _ : - "
+                    "and start with a letter or digit",
+                )
             created = key not in self._keys
             request = OrderRequest(
                 order_id=order_id or self._next_order_id(),
@@ -755,6 +765,11 @@ class FleetApiHandler(BaseHTTPRequestHandler):
             },
         )
 
+    @staticmethod
+    def _param(match: re.Match[str], name: str) -> str:
+        """Path parameter with percent-escapes decoded (after route splitting)."""
+        return unquote(match.group(name))
+
     def _idempotency_key(self) -> str | None:
         return self.headers.get("Idempotency-Key")
 
@@ -779,7 +794,7 @@ class FleetApiHandler(BaseHTTPRequestHandler):
     def get_order(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
     ) -> dict[str, Any]:
-        return self.service.order(match.group("order_id"))
+        return self.service.order(self._param(match, "order_id"))
 
     def post_order(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
@@ -794,12 +809,12 @@ class FleetApiHandler(BaseHTTPRequestHandler):
     def post_outcome(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
     ) -> dict[str, Any]:
-        return self.service.report_outcome(match.group("order_id"), body)
+        return self.service.report_outcome(self._param(match, "order_id"), body)
 
     def post_verification(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
     ) -> dict[str, Any]:
-        return self.service.resolve_verification(match.group("order_id"), body)
+        return self.service.resolve_verification(self._param(match, "order_id"), body)
 
     def post_dispatch(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
@@ -815,22 +830,22 @@ class FleetApiHandler(BaseHTTPRequestHandler):
     def get_robot(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
     ) -> dict[str, Any]:
-        return self.service.robot(match.group("robot_id"))
+        return self.service.robot(self._param(match, "robot_id"))
 
     def post_position(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
     ) -> dict[str, Any]:
-        return self.service.robot_position(match.group("robot_id"), body)
+        return self.service.robot_position(self._param(match, "robot_id"), body)
 
     def post_completed(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
     ) -> tuple[int, dict[str, Any]]:
-        return self.service.robot_completed(match.group("robot_id"), body)
+        return self.service.robot_completed(self._param(match, "robot_id"), body)
 
     def post_connectivity(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
     ) -> dict[str, Any]:
-        return self.service.robot_connectivity(match.group("robot_id"), body)
+        return self.service.robot_connectivity(self._param(match, "robot_id"), body)
 
     def get_snapshot(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
