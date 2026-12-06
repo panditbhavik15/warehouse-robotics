@@ -50,6 +50,7 @@ from rclpy.node import Node  # noqa: E402
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy  # noqa: E402
 from std_msgs.msg import String  # noqa: E402
 
+from valtoryn_facility.auth_token import TokenError, resolve_token  # noqa: E402
 from valtoryn_facility.coordinator import FleetCoordinator, OrderState  # noqa: E402
 from valtoryn_facility.dispatch import Capability, OrderRequest, RobotState  # noqa: E402
 from valtoryn_facility.exporters import vehicle_state  # noqa: E402
@@ -562,13 +563,30 @@ def main() -> int:
     parser.add_argument(
         "--auth-token",
         default=None,
-        help="require this shared secret in order service requests",
+        help="DEPRECATED (visible in the process list): prefer the "
+        "VALTORYN_API_TOKEN environment variable or --auth-token-file. "
+        "Requires this shared secret in order service requests.",
+    )
+    parser.add_argument(
+        "--auth-token-file",
+        type=Path,
+        default=None,
+        help="read the shared secret from the first line of this file",
     )
     args = parser.parse_args()
+    try:
+        auth_token, token_warnings = resolve_token(
+            args.auth_token, args.auth_token_file
+        )
+    except TokenError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    for warning in token_warnings:
+        print(f"WARNING: {warning}", file=sys.stderr)
 
     rclpy.init()
     node = FleetBridge(args.facility, args.robot, state_out=args.state_out)
-    node._auth_token = args.auth_token
+    node._auth_token = auth_token
     try:
         rclpy.spin(node)
     except (KeyboardInterrupt, ExternalShutdownException):
