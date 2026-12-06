@@ -145,6 +145,10 @@ class DriveDaemon:
         self._listener: socket.socket | None = None
         self._clients: list[socket.socket] = []
         self._lock = threading.Lock()
+        # Serialises enable/disable sequences; ``_sequencing`` makes commands
+        # that arrive mid-sequence fail instead of racing the drive state.
+        self._sequence_lock = threading.Lock()
+        self._sequencing = False
         self._start_monotonic = time.monotonic()
 
     # -- lifecycle ------------------------------------------------------------
@@ -237,37 +241,52 @@ class DriveDaemon:
 
         On a physical bus each transition waits for the drive's statusword
         (CiA 402 requires it); on the virtual bus the simulated slaves accept
-        the sequence immediately.
-        """
-        if self._control_fault is not None:
-            raise ValueError(f"control loop fault latched: {self._control_fault}")
-        self.bus.send(CanFrame(co.NMT_COB_ID, bytes([co.NMT_START, 0x00])))
-        if self._master:
-            results = [
-                drive.enable()
-                for drive in self._joints.values()
-                if isinstance(drive, PhysicalCiA402Drive)
-            ]
-            self._enabled = bool(results) and all(results)
-            return
-        for drive in self._joints.values():
-            self._send_rpdo(drive, co.CW_SHUTDOWN, 0)
-            self._send_rpdo(drive, co.CW_SWITCH_ON, 0)
-            self._send_rpdo(drive, co.CW_ENABLE_OPERATION, 0)
-        self._enabled = True
+        the sequence immediately. Velocity targets are zeroed first, so a
+        setpoint left over from before the enable can never start motion the
+        moment the drive reaches OPERATION_ENABLED."""
+        with self._sequence_lock:
+            self._sequencing = True
+            try:
+                if self._control_fault is not None:
+                    raise ValueError(
+                        f"control loop fault latched: {self._control_fault}"
+                    )
+                self._zero_targets()
+                self.bus.send(CanFrame(co.NMT_COB_ID, bytes([co.NMT_START, 0x00])))
+                if self._master:
+                    results = [
+                        drive.enable()
+                        for drive in self._joints.values()
+                        if isinstance(drive, PhysicalCiA402Drive)
+                    ]
+                    self._enabled = bool(results) and all(results)
+                    return
+                for drive in self._joints.values():
+                    self._send_rpdo(drive, co.CW_SHUTDOWN, 0)
+                    self._send_rpdo(drive, co.CW_SWITCH_ON, 0)
+                    self._send_rpdo(drive, co.CW_ENABLE_OPERATION, 0)
+                self._enabled = True
+            finally:
+                self._sequencing = False
 
     def _disable_all(self) -> None:
-        if self._master:
-            for drive in self._joints.values():
-                if isinstance(drive, PhysicalCiA402Drive):
-                    drive.disable()
-            self._enabled = False
-            return
-        for drive in self._joints.values():
-            self._send_rpdo(drive, co.CW_QUICK_STOP, 0)
-            self._send_rpdo(drive, co.CW_DISABLE_VOLTAGE, 0)
-        self.bus.send(CanFrame(co.NMT_COB_ID, bytes([co.NMT_STOP, 0x00])))
-        self._enabled = False
+        with self._sequence_lock:
+            self._sequencing = True
+            try:
+                self._zero_targets()
+                if self._master:
+                    for drive in self._joints.values():
+                        if isinstance(drive, PhysicalCiA402Drive):
+                            drive.disable()
+                    self._enabled = False
+                    return
+                for drive in self._joints.values():
+                    self._send_rpdo(drive, co.CW_QUICK_STOP, 0)
+                    self._send_rpdo(drive, co.CW_DISABLE_VOLTAGE, 0)
+                self.bus.send(CanFrame(co.NMT_COB_ID, bytes([co.NMT_STOP, 0x00])))
+                self._enabled = False
+            finally:
+                self._sequencing = False
 
     def _send_rpdo(
         self, drive: VirtualCiA402Drive | PhysicalCiA402Drive, cw: int, vel: float
@@ -290,6 +309,8 @@ class DriveDaemon:
             raise ValueError("'commands' must be a JSON object")
         if self._control_fault is not None:
             raise ValueError(f"control loop fault latched: {self._control_fault}")
+        if self._sequencing:
+            raise ValueError("enable/disable sequence in progress; retry the command")
 
         prepared: list[tuple[str, float, VirtualCiA402Drive]] = []
         with self._lock:
