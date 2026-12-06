@@ -439,10 +439,21 @@ class FleetCoordinator:
         robot.battery = max(0.0, robot.battery - distance / self.battery_range_m)
 
     def complete_route(self, robot_id: str, t: float = 0.0) -> Order | None:
-        """Finish the active order when the robot reaches its last node."""
+        """Finish the active order once the robot has reported its last node.
+
+        Raises ``ValueError`` if the final route node has not been reported."""
         order = self.active_order(robot_id)
         if order is None:
             return None
+        route = self.routes.get(robot_id, ())
+        if route and self.route_index.get(robot_id, 0) < len(route) - 1:
+            # Completing early would release every reservation under a robot
+            # that is still driving its route.
+            raise ValueError(
+                f"{robot_id!r} has not reported the final route node "
+                f"{route[-1]!r} (last reported {route[self.route_index.get(robot_id, 0)]!r}); "
+                "route cannot be completed"
+            )
         if robot_id in self.offline:
             self._offline_completions[robot_id] = t
             order.history.append(

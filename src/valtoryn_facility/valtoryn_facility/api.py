@@ -31,7 +31,8 @@ Contract (all under ``/api/v1``):
 ``POST /robots/{id}/position``
                               Robot gateway callback: reached a route node.
 ``POST /robots/{id}/completed``
-                              Robot gateway callback: route finished.
+                              Robot gateway callback: route finished (409
+                              ROUTE_NOT_FINISHED until the final node is reported).
 ``POST /robots/{id}/connectivity``
                               Robot gateway callback: link lost/restored.
 ``GET  /snapshot``            Full coordinator snapshot.
@@ -448,7 +449,10 @@ class OrderService:
                     "NO_ACTIVE_ORDER",
                     f"robot {robot_id!r} has no order in progress",
                 )
-            order = self.coordinator.complete_route(robot_id, self._time(body))
+            try:
+                order = self.coordinator.complete_route(robot_id, self._time(body))
+            except ValueError as exc:
+                raise ApiError(409, "ROUTE_NOT_FINISHED", str(exc)) from exc
             self._persist()
             if order is None:
                 # The released base completed while the robot is offline; the
