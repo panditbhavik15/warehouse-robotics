@@ -67,6 +67,12 @@ def main(argv: list[str] | None = None) -> int:
         "with a hardware stop in reach",
     )
     parser.add_argument(
+        "--allow-placeholder-eds",
+        action="store_true",
+        help="permit a physical bus with placeholder (model 'unconfigured') drive "
+        "EDS mappings; unsafe for driving a real drive",
+    )
+    parser.add_argument(
         "--command-timeout",
         type=float,
         default=0.5,
@@ -93,6 +99,7 @@ def main(argv: list[str] | None = None) -> int:
         eds=eds,
         command_timeout=args.command_timeout,
         allow_physical_bus=args.allow_unvalidated_physical_bus,
+        allow_placeholder_eds=args.allow_placeholder_eds,
     )
     daemon.start_control_loop()
     host, _, port = args.listen.rpartition(":")
