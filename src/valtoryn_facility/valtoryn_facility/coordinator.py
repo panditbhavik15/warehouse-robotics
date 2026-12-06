@@ -672,8 +672,37 @@ class FleetCoordinator:
     def has_order(self, order_id: str) -> bool:
         return order_id in self._by_id
 
+    # The event log is a diagnostic ring buffer: it is persisted and returned
+    # in every snapshot, so it must not grow without bound.
+    MAX_EVENTS = 10_000
+
     def _log(self, t: float, message: str) -> None:
         self.events.append(f"t={t:.2f} {message}")
+        excess = len(self.events) - self.MAX_EVENTS
+        if excess > 0:
+            del self.events[:excess]
+
+    def prune_terminal(self, keep: int) -> int:
+        """Drop the oldest finished orders, keeping the newest ``keep``.
+
+        Only COMPLETED/FAILED/REJECTED orders are removed (never PENDING,
+        IN_PROGRESS or NEEDS_VERIFICATION). Their idempotency keys are
+        forgotten with them, so a replay of a pruned key creates a new order:
+        choose ``keep`` larger than the WMS retry window. Returns the number
+        removed."""
+        if keep < 0:
+            raise ValueError("keep must be >= 0")
+        finished = [o for o in self.orders if o.state in TERMINAL_STATES]
+        doomed = finished[: max(0, len(finished) - keep)]
+        if not doomed:
+            return 0
+        gone = {id(o) for o in doomed}
+        self.orders = [o for o in self.orders if id(o) not in gone]
+        for order in doomed:
+            self._by_id.pop(order.order_id, None)
+            if self._by_key.get(order.idempotency_key) is order:
+                del self._by_key[order.idempotency_key]
+        return len(doomed)
 
     def pending_orders(self) -> list[Order]:
         return list(self._pending)
