@@ -78,6 +78,24 @@ class ChargeTask:
 
 
 @dataclass
+class RobotHold:
+    """A robot whose position/payload state is unconfirmed after a failed or
+    ambiguous outcome reported mid-route.
+
+    The robot stays unavailable and keeps reserving the node it last
+    confirmed and the lane it was driving, so no other robot can be routed
+    into where it may physically be, until a positive position confirmation
+    (:meth:`FleetCoordinator.clear_hold`)."""
+
+    robot_id: str
+    reason: str
+    since: float
+    order_id: str
+    node_ids: tuple[str, ...]
+    edge_ids: tuple[str, ...]
+
+
+@dataclass
 class Order:
     order_id: str
     idempotency_key: str
@@ -174,6 +192,7 @@ class FleetCoordinator:
         self._active: dict[str, Order] = {}
         self._offline_completions: dict[str, float] = {}
         self.charge_tasks: dict[str, ChargeTask] = {}
+        self.holds: dict[str, RobotHold] = {}
         self.events: list[str] = []
 
     # ---- intake -------------------------------------------------------
@@ -229,7 +248,7 @@ class FleetCoordinator:
                 blocked_nodes=self.node_owner,
                 blocked_edges=self.edge_owner,
                 low_battery_retryable=self._has_chargers(),
-                recovering=self.charge_tasks.keys(),
+                recovering=set(self.charge_tasks) | set(self.holds),
                 offline=self.offline,
             )
             if isinstance(assignment, Rejection):
@@ -515,6 +534,73 @@ class FleetCoordinator:
         self.route_index.pop(robot_id, None)
         self._offline_completions.pop(robot_id, None)
 
+    def _hold_or_release(self, order: Order, reason: str, t: float) -> None:
+        """Free the robot if its position is known, otherwise hold it in place.
+
+        If the robot already reported the final route node its position is
+        known and everything is released as before. Mid-route it may be
+        stopped anywhere on its current lane, so the last confirmed node, the
+        lane it was driving and the node ahead stay reserved and the robot
+        stays unavailable until :meth:`clear_hold`."""
+        robot_id = order.robot_id
+        if robot_id is None or self._active.get(robot_id) is not order:
+            return
+        route = self.routes.get(robot_id, ())
+        index = self.route_index.get(robot_id, 0)
+        if not route or index >= len(route) - 1:
+            self._detach_robot(order)
+            return
+        edges = self.route_edges.get(robot_id, ())
+        keep_nodes = tuple(route[index : index + 2])
+        keep_edges = tuple(edges[index : index + 1])
+        self._release(robot_id)
+        for node_id in keep_nodes:
+            self.node_owner[node_id] = robot_id
+        for edge_id in keep_edges:
+            self.edge_owner[edge_id] = robot_id
+        self.robots[robot_id].available = False
+        self._active.pop(robot_id, None)
+        self.routes.pop(robot_id, None)
+        self.route_edges.pop(robot_id, None)
+        self.route_index.pop(robot_id, None)
+        self._offline_completions.pop(robot_id, None)
+        self.holds[robot_id] = RobotHold(
+            robot_id, reason, t, order.order_id, keep_nodes, keep_edges
+        )
+        order.history.append(
+            f"t={t:.2f} {robot_id} held at {route[index]!r} ({reason}); "
+            "lane stays reserved until its position is confirmed"
+        )
+        self._log(t, f"{robot_id} held at {route[index]} ({reason})")
+
+    def clear_hold(
+        self, robot_id: str, node_id: str, t: float = 0.0, force: bool = False
+    ) -> None:
+        """Positively confirm where a held robot is and return it to service.
+
+        ``node_id`` must be inside the area the hold still reserves (its last
+        confirmed node, the lane it was driving, the node ahead) unless
+        ``force`` is set for an operator who has verified the robot elsewhere.
+        Raises ``KeyError`` if the robot is not held and ``ValueError`` for an
+        unknown node or a position outside the held area."""
+        hold = self.holds.get(robot_id)
+        if hold is None:
+            raise KeyError(f"robot {robot_id!r} is not held")
+        if node_id not in self.facility.nodes:
+            raise ValueError(f"unknown facility node {node_id!r}")
+        if node_id not in hold.node_ids and not force:
+            raise ValueError(
+                f"{node_id!r} is outside the area held for {robot_id!r} "
+                f"({', '.join(hold.node_ids)}); confirm with force after "
+                "verifying the robot's position"
+            )
+        self._release(robot_id)
+        del self.holds[robot_id]
+        robot = self.robots[robot_id]
+        robot.at_node = node_id
+        robot.available = robot_id not in self.charge_tasks
+        self._log(t, f"{robot_id} hold cleared at {node_id}")
+
     def _release(self, robot_id: str) -> None:
         for node_id in [n for n, owner in self.node_owner.items() if owner == robot_id]:
             del self.node_owner[node_id]
@@ -536,7 +622,7 @@ class FleetCoordinator:
             order.history.append(
                 f"t={t:.2f} ambiguous pick/drop outcome; parked for verification"
             )
-            self._detach_robot(order)
+            self._hold_or_release(order, "ambiguous pick/drop outcome", t)
             self._log(t, f"{order_id} needs verification")
             return order
         if confirmed:
@@ -548,7 +634,7 @@ class FleetCoordinator:
         order.state = OrderState.FAILED
         order.completed_at = t
         order.history.append(f"t={t:.2f} outcome reported failed")
-        self._detach_robot(order)
+        self._hold_or_release(order, "outcome reported failed", t)
         self._log(t, f"{order_id} failed")
         return order
 
@@ -615,6 +701,7 @@ class FleetCoordinator:
                         if robot_id in self.charge_tasks
                         else False
                     ),
+                    "held": robot_id in self.holds,
                 }
                 for robot_id, robot in sorted(self.robots.items())
             },

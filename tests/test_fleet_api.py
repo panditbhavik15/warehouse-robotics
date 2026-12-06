@@ -269,9 +269,16 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(payload["pending"], 1)
 
     # ---- lifecycle over HTTP -------------------------------------------
+    def _advance_all_to_route_end(self) -> None:
+        """Robots that reported their final node have a known position."""
+        for robot_id, route in list(self.coordinator.routes.items()):
+            for node_id in route[1:]:
+                self.coordinator.advance_to(robot_id, node_id)
+
     def test_ambiguous_outcome_parks_order_until_verified(self) -> None:
         self.submit()
         self.request("POST", "/dispatch", {})
+        self._advance_all_to_route_end()
         status, order = self.request(
             "POST", "/orders/move-3001/outcome", {"confirmed": None}
         )
@@ -311,6 +318,7 @@ class ApiTestCase(unittest.TestCase):
     def test_failed_outcome_marks_order_failed_and_frees_robot(self) -> None:
         self.submit()
         self.request("POST", "/dispatch", {})
+        self._advance_all_to_route_end()
         status, order = self.request(
             "POST", "/orders/move-3001/outcome", {"confirmed": False}
         )

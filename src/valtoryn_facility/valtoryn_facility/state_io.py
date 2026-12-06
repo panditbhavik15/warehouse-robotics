@@ -34,7 +34,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from .coordinator import ChargeTask, FleetCoordinator, Order, OrderState
+from .coordinator import ChargeTask, FleetCoordinator, Order, OrderState, RobotHold
 from .dispatch import Capability, OrderRequest, RobotState
 from .facility_model import FacilityMap
 
@@ -276,6 +276,16 @@ def coordinator_to_dict(coordinator: FleetCoordinator) -> dict[str, Any]:
             robot_id: _charge_task_to_dict(task)
             for robot_id, task in sorted(coordinator.charge_tasks.items())
         },
+        "holds": {
+            robot_id: {
+                "reason": hold.reason,
+                "since": hold.since,
+                "order_id": hold.order_id,
+                "node_ids": list(hold.node_ids),
+                "edge_ids": list(hold.edge_ids),
+            }
+            for robot_id, hold in sorted(coordinator.holds.items())
+        },
         "events": list(coordinator.events),
     }
 
@@ -354,6 +364,17 @@ def coordinator_from_dict(
     coordinator.charge_tasks = {
         robot_id: _charge_task_from_dict(raw)
         for robot_id, raw in data.get("charge_tasks", {}).items()
+    }
+    coordinator.holds = {
+        robot_id: RobotHold(
+            robot_id=robot_id,
+            reason=str(raw.get("reason", "")),
+            since=float(raw.get("since", 0.0)),
+            order_id=str(raw.get("order_id", "")),
+            node_ids=tuple(raw.get("node_ids", ())),
+            edge_ids=tuple(raw.get("edge_ids", ())),
+        )
+        for robot_id, raw in data.get("holds", {}).items()
     }
     coordinator.events = list(data.get("events", []))
     return coordinator

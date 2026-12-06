@@ -35,9 +35,14 @@ class ParkedOrderResolutionTests(unittest.TestCase):
         a = c.submit(move(1), 0.0)
         c.assign_pending(1.0)
         robot_id = a.robot_id
+        # the robot reported its final node: its position is known, so the
+        # ambiguous outcome frees it for the next order (mid-route it would
+        # be held instead, see tests/test_robot_hold.py)
+        for node in c.routes[robot_id][1:]:
+            c.advance_to(robot_id, node, 1.5)
         c.report_outcome("o1", None, 2.0)
         self.assertEqual(a.state, OrderState.NEEDS_VERIFICATION)
-        b = c.submit(move(2), 3.0)
+        b = c.submit(move(2, "drop_1", "pick_1"), 3.0)  # starts where the robot stands
         c.assign_pending(4.0)
         self.assertEqual(b.state, OrderState.IN_PROGRESS)
         self.assertEqual(b.robot_id, robot_id)

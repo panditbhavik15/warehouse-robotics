@@ -661,6 +661,9 @@ class CoordinatorTests(unittest.TestCase):
         order = coordinator.submit(move_order("o1", "pick_1", "drop_1"))
         coordinator.assign_pending()
         self.assertIn("amr_01", coordinator.routes)
+        # the robot reported its final node, so its position is known
+        for node_id in coordinator.routes["amr_01"][1:]:
+            coordinator.advance_to("amr_01", node_id)
 
         coordinator.report_outcome("o1", False, t=1.0)
 
@@ -679,6 +682,8 @@ class CoordinatorTests(unittest.TestCase):
         )
         order = coordinator.submit(move_order("o1", "pick_1", "drop_1"))
         coordinator.assign_pending()
+        for node_id in coordinator.routes["amr_01"][1:]:
+            coordinator.advance_to("amr_01", node_id)
         coordinator.report_outcome("o1", None, t=1.0)
         self.assertEqual(order.state, OrderState.NEEDS_VERIFICATION)
         self.assertIsNone(order.completed_at)

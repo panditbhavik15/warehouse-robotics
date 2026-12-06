@@ -35,6 +35,10 @@ Contract (all under ``/api/v1``):
                               ROUTE_NOT_FINISHED until the final node is reported).
 ``POST /robots/{id}/connectivity``
                               Robot gateway callback: link lost/restored.
+``POST /robots/{id}/hold/clear``
+                              Operator/gateway: confirm the position of a
+                              robot held after a mid-route failed/ambiguous
+                              outcome (``node``, optional ``force``).
 ``GET  /snapshot``            Full coordinator snapshot.
 ============================  =================================================
 
@@ -213,6 +217,7 @@ class OrderService:
                 if robot.robot_id in self.coordinator.charge_tasks
                 else False
             ),
+            "hold": self._hold_view(robot.robot_id),
             "capabilities": [
                 {
                     "name": capability.name,
@@ -224,6 +229,17 @@ class OrderService:
                     robot.capabilities.values(), key=lambda c: c.name
                 )
             ],
+        }
+
+    def _hold_view(self, robot_id: str) -> dict[str, Any] | None:
+        hold = self.coordinator.holds.get(robot_id)
+        if hold is None:
+            return None
+        return {
+            "reason": hold.reason,
+            "since": round(hold.since, 3),
+            "order_id": hold.order_id,
+            "held_nodes": list(hold.node_ids),
         }
 
     def robots(self) -> list[dict[str, Any]]:
@@ -475,6 +491,27 @@ class OrderService:
                 }
             return 200, {"state": order.state.value, "order": order.snapshot()}
 
+    def robot_clear_hold(self, robot_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        """Confirm where a held robot is and return it to service."""
+        with self._lock:
+            robot = self._robot(robot_id)
+            node_id = self._string(body, "node")
+            if node_id not in self.facility.nodes:
+                raise ApiError(400, "INVALID_REQUEST", f"unknown node {node_id!r}")
+            force = body.get("force", False)
+            if not isinstance(force, bool):
+                raise ApiError(400, "INVALID_REQUEST", "'force' must be a boolean")
+            try:
+                self.coordinator.clear_hold(robot_id, node_id, self._time(body), force)
+            except KeyError:
+                raise ApiError(
+                    409, "NOT_HELD", f"robot {robot_id!r} is not held"
+                ) from None
+            except ValueError as exc:
+                raise ApiError(409, "OUTSIDE_HELD_AREA", str(exc)) from exc
+            self._persist()
+            return self._robot_view(robot)
+
     def robot_connectivity(
         self, robot_id: str, body: dict[str, Any]
     ) -> dict[str, Any]:
@@ -551,6 +588,11 @@ class FleetApiHandler(BaseHTTPRequestHandler):
             "POST",
             rf"{_PREFIX}/robots/(?P<robot_id>[^/]+)/connectivity$",
             "post_connectivity",
+        ),
+        (
+            "POST",
+            rf"{_PREFIX}/robots/(?P<robot_id>[^/]+)/hold/clear$",
+            "post_clear_hold",
         ),
         ("GET", rf"{_PREFIX}/snapshot$", "get_snapshot"),
     )
@@ -888,6 +930,11 @@ class FleetApiHandler(BaseHTTPRequestHandler):
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
     ) -> dict[str, Any]:
         return self.service.robot_connectivity(self._param(match, "robot_id"), body)
+
+    def post_clear_hold(
+        self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
+    ) -> dict[str, Any]:
+        return self.service.robot_clear_hold(self._param(match, "robot_id"), body)
 
     def get_snapshot(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
