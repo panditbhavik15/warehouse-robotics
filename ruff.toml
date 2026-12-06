@@ -1,0 +1,16 @@
+# Lint gate (issue #91): pyflakes rules only - unused imports/variables and
+# undefined names. It is intentionally narrow so it catches real bugs without
+# a repository-wide style rewrite; widen it deliberately in later changes.
+target-version = "py310"
+extend-exclude = ["generated", "install", "build", "log"]
+
+[lint]
+select = ["F"]
+
+[lint.per-file-ignores]
+# ROS modules are imported behind try/except availability checks.
+"src/valtoryn_lifecycle/valtoryn_lifecycle/lifecycle_supervisor.py" = ["F401"]
+"tests/test_ros_lifecycle.py" = ["F401"]
+"tests/test_ros_navigation.py" = ["F401"]
+# Pending cleanup (file is being edited by an open change).
+"tools/fleet_ros_bridge.py" = ["F401"]

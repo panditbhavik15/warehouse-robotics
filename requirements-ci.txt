@@ -4,3 +4,4 @@
 # suite was last verified against locally.
 PyYAML==6.0.3
 jsonschema==4.26.0
+ruff==0.16.9

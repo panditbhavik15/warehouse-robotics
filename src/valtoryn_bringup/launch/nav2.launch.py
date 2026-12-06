@@ -14,10 +14,8 @@ from pathlib import Path
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription
-from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
-from launch_ros.actions import Node, SetRemap
 
 
 def find_file(relative_path: str) -> str:
@@ -37,7 +35,6 @@ def find_file(relative_path: str) -> str:
 def generate_launch_description() -> LaunchDescription:
     default_map = find_file("maps/warehouse_map.yaml")
     default_params = find_file("config/nav2_params.yaml")
-    default_col_params = find_file("config/collision_monitor_params.yaml")
 
     map_yaml = LaunchConfiguration("map")
     params_file = LaunchConfiguration("params_file")

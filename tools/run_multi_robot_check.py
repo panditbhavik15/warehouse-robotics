@@ -265,7 +265,7 @@ def run_fleet_orders(setup: Path) -> bool:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--timeout", type=int, default=180)
-    args = parser.parse_args()
+    parser.parse_args()
 
     prereqs = {
         "linux": sys.platform.startswith("linux"),
