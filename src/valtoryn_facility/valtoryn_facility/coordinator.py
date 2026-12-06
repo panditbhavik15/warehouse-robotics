@@ -573,6 +573,39 @@ class FleetCoordinator:
         )
         self._log(t, f"{robot_id} held at {route[index]} ({reason})")
 
+    def abort_charge(self, robot_id: str, t: float = 0.0, reason: str = "charge route failed") -> bool:
+        """Give up a charge task whose route could not be driven.
+
+        Like a failed outcome mid-route, the robot's position is unconfirmed,
+        so it is held (last node, lane, node ahead stay reserved) rather than
+        released. A robot that already reached its charger (route finished)
+        is simply returned to service. Returns False if no charge task exists."""
+        task = self.charge_tasks.get(robot_id)
+        if task is None:
+            return False
+        route = self.routes.get(robot_id, ())
+        index = self.route_index.get(robot_id, 0)
+        edges = self.route_edges.get(robot_id, ())
+        del self.charge_tasks[robot_id]
+        self._release(robot_id)
+        robot = self.robots[robot_id]
+        for container in (self.routes, self.route_edges, self.route_index):
+            container.pop(robot_id, None)
+        if not route or index >= len(route) - 1:
+            robot.available = True
+            self._log(t, f"{robot_id} charge task aborted at {robot.at_node} ({reason})")
+            return True
+        keep_nodes = tuple(route[index : index + 2])
+        keep_edges = tuple(edges[index : index + 1])
+        for node_id in keep_nodes:
+            self.node_owner[node_id] = robot_id
+        for edge_id in keep_edges:
+            self.edge_owner[edge_id] = robot_id
+        robot.available = False
+        self.holds[robot_id] = RobotHold(robot_id, reason, t, "", keep_nodes, keep_edges)
+        self._log(t, f"{robot_id} held at {route[index]} ({reason})")
+        return True
+
     def clear_hold(
         self, robot_id: str, node_id: str, t: float = 0.0, force: bool = False
     ) -> None:
@@ -671,6 +704,10 @@ class FleetCoordinator:
 
     def has_order(self, order_id: str) -> bool:
         return order_id in self._by_id
+
+    def record_event(self, t: float, message: str) -> None:
+        """Append an externally observed event (monitors, gateways) to the log."""
+        self._log(t, message)
 
     def _log(self, t: float, message: str) -> None:
         self.events.append(f"t={t:.2f} {message}")
