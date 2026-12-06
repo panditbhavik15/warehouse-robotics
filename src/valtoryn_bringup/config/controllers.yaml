@@ -17,6 +17,10 @@ diff_drive_controller:
     right_wheel_names: ["wheel_fr_joint", "wheel_rr_joint"]
     wheel_separation: 0.60
     wheel_radius: 0.075
+    # [EST] 1.2 compensates wheel slip of the simulated 4-wheel skid-steer base
+    # (gen_urdf mu2=0.05). It is a simulation calibration, not a property of the
+    # reference robot: a 2-wheel differential or any real chassis must be
+    # calibrated on its own odometry (E3 protocol); issue #82.
     wheel_separation_multiplier: 1.20
     left_wheel_radius_multiplier: 1.0
     right_wheel_radius_multiplier: 1.0
