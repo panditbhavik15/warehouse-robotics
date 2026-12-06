@@ -205,6 +205,7 @@ class FleetCoordinator:
                 blocked_edges=self.edge_owner,
                 low_battery_retryable=self._has_chargers(),
                 recovering=self.charge_tasks.keys(),
+                offline=self.offline,
             )
             if isinstance(assignment, Rejection):
                 if assignment.retryable:
