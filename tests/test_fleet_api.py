@@ -657,7 +657,8 @@ class ApiAuditTestCase(unittest.TestCase):
         self.server._flush_buckets(time.monotonic() + 2.0)
         self.assertTrue(self.bucket_path.exists())
         data = json.loads(self.bucket_path.read_text("utf-8"))
-        self.assertIn("1.2.3.4", data)
+        self.assertEqual(data["version"], 2)
+        self.assertIn("1.2.3.4", data["buckets"])
 
 
 if __name__ == "__main__":

@@ -628,13 +628,11 @@ class FleetApiHandler(BaseHTTPRequestHandler):
         with self.server._buckets_lock:  # type: ignore[attr-defined]
             tokens, last = self.server._buckets.get(key, (float(limit), now))  # type: ignore[attr-defined]
             tokens = min(float(limit), tokens + (now - last) * float(limit))
-            if tokens < 1.0:
-                self.server._buckets[key] = (tokens, now)  # type: ignore[attr-defined]
-                self.server._flush_buckets(now)  # type: ignore[attr-defined]
-                return True
-            self.server._buckets[key] = (tokens - 1.0, now)  # type: ignore[attr-defined]
+            limited = tokens < 1.0
+            self.server._buckets[key] = (tokens if limited else tokens - 1.0, now)  # type: ignore[attr-defined]
+            self.server._evict_buckets(now)  # type: ignore[attr-defined]
             self.server._flush_buckets(now)  # type: ignore[attr-defined]
-            return False
+            return limited
 
     def _audit(self, status: int) -> None:
         """Append one JSON line per request to the audit log, if configured.
@@ -996,6 +994,7 @@ class FleetApiServer(ThreadingHTTPServer):
         self._buckets_lock = threading.Lock()
         self._bucket_path = None
         self._bucket_flush_at = 0.0
+        self._bucket_evict_at = 0.0
         self.audit_log_path = None
         self._audit_lock = threading.Lock()
         self.ssl_context: ssl.SSLContext | None = None
@@ -1021,16 +1020,62 @@ class FleetApiServer(ThreadingHTTPServer):
             return
         super().handle_error(request, client_address)
 
+    # Rate-limit buckets: an entry whose bucket has refilled to full carries no
+    # information, so it can be dropped; the table is also capped so many
+    # distinct source addresses (e.g. IPv6) cannot grow memory without bound.
+    MAX_BUCKETS = 10_000
+    BUCKET_EVICT_INTERVAL = 60.0
+
+    def _evict_buckets(self, now: float) -> None:
+        """Drop refilled (and, over the cap, the oldest) buckets. Caller holds the lock."""
+        limit = float(self.rate_limit or 0.0)
+        if limit <= 0:
+            return
+        if len(self._buckets) <= self.MAX_BUCKETS and (
+            now - self._bucket_evict_at < self.BUCKET_EVICT_INTERVAL
+        ):
+            return
+        self._bucket_evict_at = now
+        for key in [
+            k
+            for k, (tokens, last) in self._buckets.items()
+            if tokens + (now - last) * limit >= limit
+        ]:
+            del self._buckets[key]
+        if len(self._buckets) > self.MAX_BUCKETS:
+            oldest_first = sorted(self._buckets.items(), key=lambda kv: kv[1][1])
+            for key, _value in oldest_first[: len(self._buckets) - self.MAX_BUCKETS]:
+                del self._buckets[key]
+
     def load_rate_buckets(self, path: str | Path) -> None:
-        """Restore persisted rate-limit buckets (best effort)."""
+        """Restore persisted rate-limit buckets (best effort).
+
+        The file stores wall-clock times: ``time.monotonic()`` is meaningless
+        across restarts or reboots, so each bucket's age is rebuilt from the
+        wall clock (never negative) and re-expressed on this process's
+        monotonic clock. Files in the old format (raw monotonic stamps) are
+        ignored."""
         try:
             data = json.loads(Path(path).read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return
-        if isinstance(data, dict):
-            for key, pair in data.items():
-                if isinstance(pair, list) and len(pair) == 2:
-                    self._buckets[key] = (float(pair[0]), float(pair[1]))
+        if not isinstance(data, dict) or data.get("version") != 2:
+            return
+        buckets = data.get("buckets")
+        if not isinstance(buckets, dict):
+            return
+        wall, mono = time.time(), time.monotonic()
+        for key, pair in buckets.items():
+            if not (isinstance(pair, list) and len(pair) == 2):
+                continue
+            try:
+                tokens, saved_wall = float(pair[0]), float(pair[1])
+            except (TypeError, ValueError):
+                continue
+            if not (math.isfinite(tokens) and math.isfinite(saved_wall)):
+                continue
+            age = max(0.0, wall - saved_wall)
+            self._buckets[str(key)] = (tokens, mono - age)
 
     def _flush_buckets(self, now: float) -> None:
         """Persist rate-limit buckets at most once per second."""
@@ -1038,11 +1083,18 @@ class FleetApiServer(ThreadingHTTPServer):
         if path is None or now - self._bucket_flush_at < 1.0:
             return
         self._bucket_flush_at = now
+        wall = time.time()
         try:
             tmp = path.with_suffix(path.suffix + ".tmp")
             tmp.write_text(
                 json.dumps(
-                    {key: [t, last] for key, (t, last) in self._buckets.items()}
+                    {
+                        "version": 2,
+                        "buckets": {
+                            key: [t, wall - (now - last)]
+                            for key, (t, last) in self._buckets.items()
+                        },
+                    }
                 ),
                 encoding="utf-8",
             )
