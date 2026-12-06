@@ -59,6 +59,7 @@ and live-master interoperability remain unverified.
 """
 from __future__ import annotations
 
+import functools
 import hmac
 import json
 import math
@@ -77,7 +78,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from .coordinator import FleetCoordinator, IdempotencyConflict, Order, OrderState
 from .dispatch import OrderRequest, RobotState
 from .facility_model import FacilityMap
-from .state_io import save_state
+from .state_io import coordinator_from_dict, coordinator_to_dict, save_state
 
 API_PREFIX = "/api/v1"
 API_VERSION = "v1"
@@ -104,6 +105,44 @@ class ApiError(Exception):
 
 def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+class PersistenceFailed(Exception):
+    """Writing the state file failed after the in-memory state changed."""
+
+
+def _mutating(method):
+    """Run a state-changing service method atomically w.r.t. persistence.
+
+    If persisting fails the in-memory coordinator is rolled back to its state
+    before the call and the client gets ``503 PERSISTENCE_FAILED``: the change
+    is neither visible nor durable, so a retry (idempotent for orders) is safe.
+    Without a state file nothing can fail to persist and no snapshot is taken."""
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            snapshot = None
+            if self._state_path is not None:
+                snapshot = (
+                    coordinator_to_dict(self.coordinator),
+                    dict(self._keys),
+                    self._order_seq,
+                )
+            try:
+                return method(self, *args, **kwargs)
+            except PersistenceFailed:
+                restored = coordinator_from_dict(self.facility, snapshot[0])
+                self.coordinator.__dict__.update(restored.__dict__)
+                self._keys = snapshot[1]
+                self._order_seq = snapshot[2]
+                raise ApiError(
+                    503,
+                    "PERSISTENCE_FAILED",
+                    "the change could not be saved and was rolled back; retry later",
+                ) from None
+
+    return wrapper
 
 
 class OrderService:
@@ -155,7 +194,10 @@ class OrderService:
                 remaining = {o.idempotency_key for o in self.coordinator.orders}
                 self._keys = {k: v for k, v in self._keys.items() if k in remaining}
         if self._state_path is not None:
-            save_state(self.coordinator, self._state_path)
+            try:
+                save_state(self.coordinator, self._state_path)
+            except OSError as exc:
+                raise PersistenceFailed(str(exc)) from exc
 
     # ---- helpers ------------------------------------------------------
     def now(self) -> float:
@@ -313,6 +355,7 @@ class OrderService:
             }
 
     # ---- order intake --------------------------------------------------
+    @_mutating
     def submit_order(
         self, body: dict[str, Any], idempotency_key: str | None = None
     ) -> tuple[dict[str, Any], bool]:
@@ -412,6 +455,7 @@ class OrderService:
             self._persist()
             return order.snapshot(), created
 
+    @_mutating
     def dispatch(self, body: dict[str, Any]) -> dict[str, Any]:
         """Dispatch every pending order that can start now."""
         with self._lock:
@@ -425,6 +469,7 @@ class OrderService:
             }
 
     # ---- outcome reporting ---------------------------------------------
+    @_mutating
     def report_outcome(self, order_id: str, body: dict[str, Any]) -> dict[str, Any]:
         """Report a pick/drop outcome: ``true``, ``false`` or ``null`` (ambiguous)."""
         with self._lock:
@@ -449,6 +494,7 @@ class OrderService:
             self._persist()
             return order.snapshot()
 
+    @_mutating
     def resolve_verification(
         self, order_id: str, body: dict[str, Any]
     ) -> dict[str, Any]:
@@ -480,6 +526,7 @@ class OrderService:
             return resolved.snapshot()
 
     # ---- robot execution callbacks -------------------------------------
+    @_mutating
     def robot_position(self, robot_id: str, body: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             robot = self._robot(robot_id)
@@ -499,6 +546,7 @@ class OrderService:
             self._persist()
             return self._robot_view(robot)
 
+    @_mutating
     def robot_completed(self, robot_id: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         with self._lock:
             robot = self._robot(robot_id)
@@ -523,6 +571,7 @@ class OrderService:
                 }
             return 200, {"state": order.state.value, "order": order.snapshot()}
 
+    @_mutating
     def robot_telemetry(self, robot_id: str, body: dict[str, Any]) -> dict[str, Any]:
         """Robot gateway callback: reported battery state of charge (0..1)."""
         with self._lock:
@@ -536,6 +585,7 @@ class OrderService:
             self._persist()
             return self._robot_view(robot)
 
+    @_mutating
     def robot_clear_hold(self, robot_id: str, body: dict[str, Any]) -> dict[str, Any]:
         """Confirm where a held robot is and return it to service."""
         with self._lock:
@@ -557,6 +607,7 @@ class OrderService:
             self._persist()
             return self._robot_view(robot)
 
+    @_mutating
     def robot_connectivity(
         self, robot_id: str, body: dict[str, Any]
     ) -> dict[str, Any]:
