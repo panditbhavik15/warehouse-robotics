@@ -702,9 +702,7 @@ class RosWarehouseNavigationTests(unittest.TestCase):
             "-p", f"tree_xml:={tmp_tree}",
             "-p", "use_sim_time:=true",
         ]
-        start_t = time.time()
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
-        dur = time.time() - start_t
         out = proc.stdout + "\n" + proc.stderr
 
         self.assertEqual(

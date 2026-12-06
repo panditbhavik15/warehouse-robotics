@@ -36,6 +36,10 @@ Contract (all under ``/api/v1``):
                               ROUTE_NOT_FINISHED until the final node is reported).
 ``POST /robots/{id}/connectivity``
                               Robot gateway callback: link lost/restored.
+``POST /robots/{id}/telemetry``
+                              Robot gateway callback: reported battery state
+                              of charge (``battery`` 0..1); drives charge
+                              dispatch and return to service.
 ``POST /robots/{id}/hold/clear``
                               Operator/gateway: confirm the position of a
                               robot held after a mid-route failed/ambiguous
@@ -515,6 +519,19 @@ class OrderService:
                 }
             return 200, {"state": order.state.value, "order": order.snapshot()}
 
+    def robot_telemetry(self, robot_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        """Robot gateway callback: reported battery state of charge (0..1)."""
+        with self._lock:
+            robot = self._robot(robot_id)
+            level = body.get("battery")
+            if not _is_number(level) or not math.isfinite(level) or not 0.0 <= level <= 1.0:
+                raise ApiError(
+                    400, "INVALID_REQUEST", "'battery' must be a number between 0 and 1"
+                )
+            self.coordinator.set_battery(robot_id, float(level), self._time(body))
+            self._persist()
+            return self._robot_view(robot)
+
     def robot_clear_hold(self, robot_id: str, body: dict[str, Any]) -> dict[str, Any]:
         """Confirm where a held robot is and return it to service."""
         with self._lock:
@@ -612,6 +629,11 @@ class FleetApiHandler(BaseHTTPRequestHandler):
             "POST",
             rf"{_PREFIX}/robots/(?P<robot_id>[^/]+)/connectivity$",
             "post_connectivity",
+        ),
+        (
+            "POST",
+            rf"{_PREFIX}/robots/(?P<robot_id>[^/]+)/telemetry$",
+            "post_telemetry",
         ),
         (
             "POST",
@@ -967,6 +989,11 @@ class FleetApiHandler(BaseHTTPRequestHandler):
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
     ) -> dict[str, Any]:
         return self.service.robot_connectivity(self._param(match, "robot_id"), body)
+
+    def post_telemetry(
+        self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
+    ) -> dict[str, Any]:
+        return self.service.robot_telemetry(self._param(match, "robot_id"), body)
 
     def post_clear_hold(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]

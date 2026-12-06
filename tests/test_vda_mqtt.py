@@ -20,9 +20,10 @@ from valtoryn_facility.coordinator import FleetCoordinator  # noqa: E402
 from valtoryn_facility.facility_model import load_facility  # noqa: E402
 from valtoryn_facility.vda_mqtt import (  # noqa: E402
     VdaMqttGateway,
-    order_topic,
-    state_topic,
     instant_actions_topic,
+    order_topic,
+    parse_topic,
+    state_topic,
 )
 
 from run_fleet_sim import build_fleet  # noqa: E402
@@ -93,16 +94,32 @@ class TopicNamingTest(unittest.TestCase):
     def test_topics_follow_vda_convention(self):
         self.assertEqual(
             order_topic("valtoryn", "AMR-001"),
-            "vda5050/v3/order/valtoryn/AMR-001",
+            "vda5050/v3/valtoryn/AMR-001/order",
         )
         self.assertEqual(
             state_topic("valtoryn", "AMR-001"),
-            "vda5050/v3/state/valtoryn/AMR-001",
+            "vda5050/v3/valtoryn/AMR-001/state",
         )
         self.assertEqual(
             instant_actions_topic("valtoryn", "AMR-001"),
-            "vda5050/v3/instantActions/valtoryn/AMR-001",
+            "vda5050/v3/valtoryn/AMR-001/instantActions",
         )
+
+
+    def test_parse_topic_round_trips_and_rejects_foreign_shapes(self):
+        self.assertEqual(
+            parse_topic(order_topic("valtoryn", "AMR-001")),
+            ("valtoryn", "AMR-001", "order"),
+        )
+        for bad in (
+            "vda5050/v3/order/valtoryn/AMR-001/extra",
+            "vda5050/v2/valtoryn/AMR-001/order",
+            "vda5050/v3/valtoryn/AMR-001",
+            "other/v3/valtoryn/AMR-001/order",
+            "vda5050/v3//AMR-001/order",
+        ):
+            with self.subTest(topic=bad):
+                self.assertIsNone(parse_topic(bad))
 
 
 class GatewayLifecycleTest(unittest.TestCase):
@@ -113,7 +130,9 @@ class GatewayLifecycleTest(unittest.TestCase):
         self.assertEqual(
             sorted(client.subscriptions),
             sorted(
-                order_topic("valtoryn", sn) for sn in ("AMR-001", "AMR-002")
+                f("valtoryn", sn)
+                for sn in ("AMR-001", "AMR-002")
+                for f in (order_topic, instant_actions_topic)
             ),
         )
         gateway.close()
@@ -264,7 +283,7 @@ class InboundOrderTest(unittest.TestCase):
 
 
 class OutboundStateTest(unittest.TestCase):
-    def test_publish_state_emits_state_and_instant_actions(self):
+    def test_publish_state_emits_state_only_never_instant_actions(self):
         gateway, client, _ = make_gateway()
         doc = gateway.state_document(
             "amr_01",
@@ -277,8 +296,9 @@ class OutboundStateTest(unittest.TestCase):
         )
         gateway.publish_states({"amr_01": doc})
         topics = [t for t, _ in client.published]
-        self.assertIn(state_topic("valtoryn", "AMR-001"), topics)
-        self.assertIn(instant_actions_topic("valtoryn", "AMR-001"), topics)
+        self.assertEqual(topics, [state_topic("valtoryn", "AMR-001")])
+        # instantActions is master -> vehicle; the vehicle side never publishes it
+        self.assertFalse(any(t.endswith("/instantActions") for t in topics))
         state_payload = next(
             p for t, p in client.published
             if t == state_topic("valtoryn", "AMR-001")
@@ -291,14 +311,44 @@ class OutboundStateTest(unittest.TestCase):
         )
         self.assertEqual(len(parsed["nodeStates"]), 2)
 
-    def test_publish_instant_actions_document(self):
+    def test_inbound_instant_actions_are_reported_not_silently_dropped(self):
+        gateway, client, service = make_gateway()
+        errors = []
+        gateway._on_error = errors.append
+        gateway.connect("broker", 1883)
+        client.inject(
+            instant_actions_topic("valtoryn", "AMR-002"),
+            {
+                "headerId": 1,
+                "timestamp": "2026-01-01T00:00:00.000Z",
+                "version": "3.0.0",
+                "manufacturer": "valtoryn",
+                "serialNumber": "AMR-002",
+                "instantActions": [{"actionType": "cancelOrder", "actionId": "a1"}],
+            },
+        )
+        self.assertTrue(any("cancelOrder" in e and "not supported" in e for e in errors), errors)
+        self.assertEqual(service.orders(), [])
+
+    def test_instant_actions_without_a_list_or_for_unknown_vehicle_are_reported(self):
         gateway, client, _ = make_gateway()
-        gateway.publish_instant_actions("amr_02", [{"actionId": "cancelOrder"}])
-        topic, payload = client.published[-1]
-        self.assertEqual(topic, instant_actions_topic("valtoryn", "AMR-002"))
-        doc = json.loads(payload)
-        self.assertEqual(doc["instantActions"][0]["actionId"], "cancelOrder")
-        self.assertEqual(doc["serialNumber"], "AMR-002")
+        errors = []
+        gateway._on_error = errors.append
+        gateway.connect("broker", 1883)
+        client.inject(instant_actions_topic("valtoryn", "AMR-001"), {"x": 1})
+        client.inject(instant_actions_topic("valtoryn", "NOPE"), {"instantActions": []})
+        self.assertEqual(len(errors), 2, errors)
+
+    def test_foreign_manufacturer_and_odd_topics_are_ignored_with_an_error(self):
+        gateway, client, service = make_gateway()
+        errors = []
+        gateway._on_error = errors.append
+        gateway.connect("broker", 1883)
+        client.inject(order_topic("someone-else", "AMR-001"), {"orderId": "x"})
+        client.inject("vda5050/v3/valtoryn/AMR-001/state", {"x": 1})
+        client.inject("not/a/vda/topic", {"x": 1})
+        self.assertEqual(len(errors), 3, errors)
+        self.assertEqual(service.orders(), [])
 
 
 if __name__ == "__main__":

@@ -99,6 +99,7 @@ class DriveDaemon:
         master: bool | None = None,
         command_timeout: float | None = 0.5,
         allow_physical_bus: bool = False,
+        allow_placeholder_eds: bool = False,
     ) -> None:
         self.bus = bus if bus is not None else open_bus(bus_spec, bitrate=bitrate)
         self.control_period = control_period
@@ -132,6 +133,25 @@ class DriveDaemon:
                 JointSpec(name=e.name, node_id=e.node_id, max_velocity=e.max_velocity)
                 for e in eds
             ]
+        if self._master and not isinstance(self.bus, VirtualCanBus) and not allow_placeholder_eds:
+            # PDO layout, scaling and node-guard deadlines come from the real
+            # drive's EDS; a placeholder mapping on a physical bus can mis-scale
+            # velocity or never detect a lost drive.
+            placeholders = [
+                spec.name
+                for spec in specs
+                if (self._eds.get(spec.name) is None)
+                or self._eds[spec.name].model == "unconfigured"
+            ]
+            if placeholders:
+                self.bus.close()
+                raise ValueError(
+                    "refusing a physical bus with placeholder drive EDS mapping for "
+                    f"{', '.join(placeholders)}: fill config/drives/*.yaml from the "
+                    "delivered drive's EDS (set its model), or pass "
+                    "allow_placeholder_eds=True (--allow-placeholder-eds) for a "
+                    "supervised bring-up that only reads the bus"
+                )
         for spec in specs:
             if self._master:
                 drive = PhysicalCiA402Drive(

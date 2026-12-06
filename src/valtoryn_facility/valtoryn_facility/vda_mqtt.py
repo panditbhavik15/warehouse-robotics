@@ -6,21 +6,20 @@ implements spec 2.0.0 only, so Valtoryn speaks VDA 5050 **v3** JSON directly
 over MQTT using the codecs in :mod:`valtoryn_facility.exporters` (validated
 against the vendored upstream schemas).
 
-Current prototype topic paths (not yet VDA 5050 v3-conformant)::
+Topic structure (VDA 5050 v3.0.0 section 4.3 as read by this project, see
+issue #58; not verified against a live master)::
 
-    vda5050/v3/order/{manufacturer}/{serialNumber}
-    vda5050/v3/state/{manufacturer}/{serialNumber}
-    vda5050/v3/instantActions/{manufacturer}/{serialNumber}
-    vda5050/v3/visualization/{manufacturer}/{serialNumber}
+    vda5050/v3/{manufacturer}/{serialNumber}/order            master -> vehicle
+    vda5050/v3/{manufacturer}/{serialNumber}/instantActions   master -> vehicle
+    vda5050/v3/{manufacturer}/{serialNumber}/state            vehicle -> master
+    vda5050/v3/{manufacturer}/{serialNumber}/visualization    vehicle -> master
 
-VDA 5050 v3.0.0 §4.3 uses the topic-level order
-`interfaceName/majorVersion/manufacturer/serialNumber/topic`; for this
-interface the order topic should therefore be
-`vda5050/v3/{manufacturer}/{serialNumber}/order` (and likewise for the
-other topics). The specification also defines `instantActions` as
-fleet-control -> mobile-robot, while this prototype currently publishes it
-from the robot side. Do not connect this gateway to a live VDA 5050 master
-or claim v3 topic conformance until both gaps are fixed and tested.
+This gateway plays the **vehicle** side: it subscribes to ``order`` and
+``instantActions`` and publishes ``state``. It never publishes
+``instantActions`` (that direction belongs to the master); inbound instant
+actions are not executed yet and are reported through ``on_error`` rather
+than silently ignored. No live-master interoperability or v3 conformance is
+claimed.
 
 The MQTT client is pluggable: any object with ``connect``/``subscribe``/
 ``publish``/``loop_start``/``loop_stop``/``disconnect`` (the paho-mqtt
@@ -63,16 +62,40 @@ VDA_VERSION = "3.0.0"
 TOPIC_PREFIX = f"vda5050/v{VDA_VERSION.split('.')[0]}"
 
 
+TOPIC_ORDER = "order"
+TOPIC_STATE = "state"
+TOPIC_INSTANT_ACTIONS = "instantActions"
+
+
+def _topic(manufacturer: str, serial_number: str, subtopic: str) -> str:
+    return f"{TOPIC_PREFIX}/{manufacturer}/{serial_number}/{subtopic}"
+
+
 def order_topic(manufacturer: str, serial_number: str) -> str:
-    return f"{TOPIC_PREFIX}/order/{manufacturer}/{serial_number}"
+    return _topic(manufacturer, serial_number, TOPIC_ORDER)
 
 
 def state_topic(manufacturer: str, serial_number: str) -> str:
-    return f"{TOPIC_PREFIX}/state/{manufacturer}/{serial_number}"
+    return _topic(manufacturer, serial_number, TOPIC_STATE)
 
 
 def instant_actions_topic(manufacturer: str, serial_number: str) -> str:
-    return f"{TOPIC_PREFIX}/instantActions/{manufacturer}/{serial_number}"
+    return _topic(manufacturer, serial_number, TOPIC_INSTANT_ACTIONS)
+
+
+def parse_topic(topic: str) -> tuple[str, str, str] | None:
+    """Split ``<interface>/<major>/<manufacturer>/<serial>/<subtopic>``.
+
+    Returns ``(manufacturer, serialNumber, subtopic)`` or None if the topic is
+    not under this interface's prefix."""
+    parts = topic.split("/")
+    prefix = TOPIC_PREFIX.split("/")
+    if len(parts) != len(prefix) + 3 or parts[: len(prefix)] != prefix:
+        return None
+    manufacturer, serial, subtopic = parts[len(prefix):]
+    if not manufacturer or not serial or not subtopic:
+        return None
+    return manufacturer, serial, subtopic
 
 
 class MqttClientLike(Protocol):
@@ -98,8 +121,8 @@ class VdaMqttGateway:
 
     On start it subscribes to every robot's order topic; inbound order JSON
     is schema-checked, translated into the order contract and submitted.
-    :meth:`publish_states` emits each robot's ``vehicleState`` document (and
-    an empty ``instantActions`` document) on the state topics.
+    :meth:`publish_states` emits each robot's ``vehicleState`` document on the
+    state topics.
     """
 
     def __init__(
@@ -164,9 +187,12 @@ class VdaMqttGateway:
     def _on_connect(self, client: Any, userdata: Any, flags: Any, rc: int) -> None:
         for rid in self.robots:
             sn = self.robots[rid]
-            topic = order_topic(self.manufacturer, sn)
-            client.subscribe(topic, qos=1)
-            log.info("subscribed %s (robot %s)", topic, rid)
+            for topic in (
+                order_topic(self.manufacturer, sn),
+                instant_actions_topic(self.manufacturer, sn),
+            ):
+                client.subscribe(topic, qos=1)
+                log.info("subscribed %s (robot %s)", topic, rid)
 
     # ---- inbound orders -------------------------------------------------
     def _on_message(self, client: Any, userdata: Any, msg: Any) -> None:
@@ -178,20 +204,33 @@ class VdaMqttGateway:
             self._on_error(f"unhandled error processing {topic}: {type(exc).__name__}: {exc}")
 
     def _handle_message(self, topic: str, msg: Any) -> None:
+        parsed = parse_topic(topic)
+        if parsed is None:
+            self._on_error(f"message on unexpected topic {topic!r}")
+            return
+        manufacturer, serial, subtopic = parsed
+        if manufacturer != self.manufacturer:
+            self._on_error(f"message for foreign manufacturer {manufacturer!r} on {topic}")
+            return
+        if subtopic not in (TOPIC_ORDER, TOPIC_INSTANT_ACTIONS):
+            self._on_error(f"no handler for subtopic {subtopic!r} on {topic}")
+            return
         try:
             document = json.loads(msg.payload)
         except (ValueError, TypeError) as exc:  # JSON and UTF-8 decode errors
-            self._on_error(f"undecodable order on {topic}: {exc}")
+            self._on_error(f"undecodable {subtopic} on {topic}: {exc}")
             return
         if not isinstance(document, dict):
             self._on_error(
-                f"order on {topic} must be a JSON object, got {type(document).__name__}"
+                f"{subtopic} on {topic} must be a JSON object, got {type(document).__name__}"
             )
             return
-        serial = topic.rsplit("/", 1)[-1]
         robot_id = self._serial_to_robot.get(serial)
         if robot_id is None:
-            self._on_error(f"order on unknown serialNumber {serial!r}")
+            self._on_error(f"{subtopic} on unknown serialNumber {serial!r}")
+            return
+        if subtopic == TOPIC_INSTANT_ACTIONS:
+            self._handle_instant_actions(robot_id, document)
             return
         problem = self._validate_order(document)
         if problem is not None:
@@ -202,6 +241,21 @@ class VdaMqttGateway:
             handler(robot_id, document)
         else:
             self._default_order_handler(robot_id, document)
+
+    def _handle_instant_actions(self, robot_id: str, document: dict[str, Any]) -> None:
+        """Instant actions are master -> vehicle; none are executed yet.
+
+        They are reported (fail closed) instead of being dropped silently so an
+        operator can see that a cancel/pause request was NOT honoured."""
+        actions = document.get("instantActions")
+        if not isinstance(actions, list):
+            self._on_error(f"instantActions for {robot_id} must carry an 'instantActions' list")
+            return
+        for action in actions:
+            action_type = action.get("actionType") if isinstance(action, dict) else None
+            self._on_error(
+                f"instant action {action_type!r} for {robot_id} not supported; ignored"
+            )
 
     def _validate_order(self, document: dict[str, Any]) -> str | None:
         """Return a description of why the order is invalid, or None."""
@@ -307,29 +361,8 @@ class VdaMqttGateway:
             retain=False,
         )
 
-    def publish_instant_actions(self, robot_id: str, actions: list[dict[str, Any]]) -> None:
-        sn = self.robots.get(robot_id, robot_id)
-        self._client.publish(
-            instant_actions_topic(self.manufacturer, sn),
-            json.dumps(
-                {
-                    "headerId": 0,
-                    "timestamp": datetime.now(timezone.utc).strftime(
-                        "%Y-%m-%dT%H:%M:%S.%f"
-                    )[:-3] + "Z",
-                    "version": VDA_VERSION,
-                    "manufacturer": self.manufacturer,
-                    "serialNumber": sn,
-                    "instantActions": actions,
-                }
-            ),
-            qos=0,
-            retain=False,
-        )
-
     def publish_states(self, documents: dict[str, dict[str, Any]]) -> None:
         """Publish a batch of vehicleState docs keyed by robot_id."""
         with self._lock:
             for robot_id, document in documents.items():
                 self.publish_state(robot_id, document)
-                self.publish_instant_actions(robot_id, [])

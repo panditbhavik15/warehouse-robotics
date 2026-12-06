@@ -468,15 +468,36 @@ class FleetCoordinator:
             robot = self.robots[robot_id]
             robot.battery = min(1.0, robot.battery + self.charge_rate * dt)
             if robot.battery >= self.charge_resume:
-                self._release(robot_id)
-                robot.available = True
-                self.routes.pop(robot_id, None)
-                self.route_edges.pop(robot_id, None)
-                self.route_index.pop(robot_id, None)
-                self.charge_tasks.pop(robot_id, None)
-                self._log(
-                    t, f"{robot_id} charged to {robot.battery:.0%}; back in service"
-                )
+                self._finish_charge(robot_id, t)
+
+    def _finish_charge(self, robot_id: str, t: float) -> None:
+        robot = self.robots[robot_id]
+        self._release(robot_id)
+        robot.available = True
+        self.routes.pop(robot_id, None)
+        self.route_edges.pop(robot_id, None)
+        self.route_index.pop(robot_id, None)
+        self.charge_tasks.pop(robot_id, None)
+        self._log(t, f"{robot_id} charged to {robot.battery:.0%}; back in service")
+
+    def set_battery(self, robot_id: str, level: float, t: float = 0.0) -> None:
+        """Record a *reported* state of charge (0..1) and react to it.
+
+        This is the live-gateway counterpart of ``consume_distance``/``tick``
+        (which model battery in simulation): a docked robot that reports at or
+        above ``charge_resume`` returns to service, and an idle robot below
+        ``charge_threshold`` is sent to a charger. Raises ``ValueError`` for a
+        non-finite or out-of-range level and ``KeyError`` for an unknown robot."""
+        if not (level == level and 0.0 <= level <= 1.0):
+            raise ValueError(f"battery level must be within 0..1, got {level!r}")
+        robot = self.robots[robot_id]
+        robot.battery = float(level)
+        task = self.charge_tasks.get(robot_id)
+        if task is not None:
+            if task.docked and robot.battery >= self.charge_resume:
+                self._finish_charge(robot_id, t)
+        else:
+            self.maybe_send_to_charge(robot_id, t)
 
     def consume_distance(self, robot_id: str, distance: float) -> None:
         robot = self.robots[robot_id]
@@ -572,6 +593,39 @@ class FleetCoordinator:
             "lane stays reserved until its position is confirmed"
         )
         self._log(t, f"{robot_id} held at {route[index]} ({reason})")
+
+    def abort_charge(self, robot_id: str, t: float = 0.0, reason: str = "charge route failed") -> bool:
+        """Give up a charge task whose route could not be driven.
+
+        Like a failed outcome mid-route, the robot's position is unconfirmed,
+        so it is held (last node, lane, node ahead stay reserved) rather than
+        released. A robot that already reached its charger (route finished)
+        is simply returned to service. Returns False if no charge task exists."""
+        task = self.charge_tasks.get(robot_id)
+        if task is None:
+            return False
+        route = self.routes.get(robot_id, ())
+        index = self.route_index.get(robot_id, 0)
+        edges = self.route_edges.get(robot_id, ())
+        del self.charge_tasks[robot_id]
+        self._release(robot_id)
+        robot = self.robots[robot_id]
+        for container in (self.routes, self.route_edges, self.route_index):
+            container.pop(robot_id, None)
+        if not route or index >= len(route) - 1:
+            robot.available = True
+            self._log(t, f"{robot_id} charge task aborted at {robot.at_node} ({reason})")
+            return True
+        keep_nodes = tuple(route[index : index + 2])
+        keep_edges = tuple(edges[index : index + 1])
+        for node_id in keep_nodes:
+            self.node_owner[node_id] = robot_id
+        for edge_id in keep_edges:
+            self.edge_owner[edge_id] = robot_id
+        robot.available = False
+        self.holds[robot_id] = RobotHold(robot_id, reason, t, "", keep_nodes, keep_edges)
+        self._log(t, f"{robot_id} held at {route[index]} ({reason})")
+        return True
 
     def clear_hold(
         self, robot_id: str, node_id: str, t: float = 0.0, force: bool = False
@@ -671,6 +725,10 @@ class FleetCoordinator:
 
     def has_order(self, order_id: str) -> bool:
         return order_id in self._by_id
+
+    def record_event(self, t: float, message: str) -> None:
+        """Append an externally observed event (monitors, gateways) to the log."""
+        self._log(t, message)
 
     # The event log is a diagnostic ring buffer: it is persisted and returned
     # in every snapshot, so it must not grow without bound.

@@ -33,7 +33,7 @@ CI results apply to the tested software revision and environment. They are not e
 
 **Do not use this repository as a production or safety-rated robot controller.**
 
-The drive daemon hosts virtual CiA 402 drives on its virtual CAN bus. The repository also contains a software CiA 402 master and a python-can SocketCAN transport; they are exercised only against the virtual bus (simulated, E1) and have **never been run against a physical drive** or CAN adapter, the per-drive EDS mapping is a placeholder, and there is no physical safety channel. The daemon therefore refuses a `socketcan:` bus unless `--allow-unvalidated-physical-bus` is given, and doing so is for supervised bench bring-up only (see `docs/engineering/CAN_BENCH_VALIDATION.md`). The C++ ROS hardware plugin's daemon client does not change that limitation.
+The drive daemon hosts virtual CiA 402 drives on its virtual CAN bus. The repository also contains a software CiA 402 master and a python-can SocketCAN transport; they are exercised only against the virtual bus (simulated, E1) and have **never been run against a physical drive** or CAN adapter, the per-drive EDS mapping is a placeholder, and there is no physical safety channel. The daemon therefore refuses a `socketcan:` bus unless `--allow-unvalidated-physical-bus` is given, and doing so (which also needs a real drive EDS model, or `--allow-placeholder-eds`) is for supervised bench bring-up only (see `docs/engineering/CAN_BENCH_VALIDATION.md`). The C++ ROS hardware plugin's daemon client does not change that limitation.
 
 The safety-gate code is software-side groundwork only. It does not replace an independent safety controller, protective scanner, emergency-stop circuit, STO, risk assessment, or qualified conformity assessment. The behavior-tree docking and payload pick/drop nodes intentionally fail closed because the corresponding physical mechanisms have not been implemented and validated.
 
@@ -46,6 +46,7 @@ Robot geometry, drivetrain parameters, and component choices include estimates a
 | [Implementation status](docs/engineering/IMPLEMENTATION_STATUS.md) | Authoritative current implementation and evidence summary |
 | [Development roadmap](docs/engineering/DEVELOPMENT_ROADMAP.md) | Phases, dependencies, acceptance criteria, and remaining work |
 | [Validation strategy](docs/engineering/VALIDATION_STRATEGY.md) | E0–E4 engineering evidence and separate L0–L4 safety evidence |
+| [Fault-reaction matrix](docs/engineering/FAULT_REACTION_MATRIX.md) | What software does on each fault today, and the hardware reactions still undefined |
 | [Site pilot protocol](docs/engineering/SITE_PILOT.md) | Requirements and evidence gate for a future E4 site pilot |
 | [E3 threshold protocol (VS-1)](docs/engineering/E3_THRESHOLD_PROTOCOL.md) | Proposed acceptance thresholds and measurement procedure for E3 and the site pilot |
 | [System architecture](docs/architecture/SYSTEM_ARCHITECTURE.md) | Platform layers and subsystem boundaries |
@@ -57,6 +58,8 @@ Robot geometry, drivetrain parameters, and component choices include estimates a
 | [License](LICENSE) | Apache License 2.0 |
 
 ## Local checks
+
+**Requirements.** Python 3.10 or newer for the offline tools and tests (CI uses 3.12; ROS 2 Jazzy ships 3.12; a static scan with `vermin` put the code's minimum at 3.9, and 3.10 is the supported floor). The offline checks need `PyYAML` and `jsonschema`, pinned in `requirements-ci.txt`: `pip install -r requirements-ci.txt`. `paho-mqtt` is needed only to run the VDA 5050 gateway against a real broker, and `python-can` only for a SocketCAN bus.
 
 From the repository root:
 

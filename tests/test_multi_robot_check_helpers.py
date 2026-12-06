@@ -53,7 +53,7 @@ class RetryTests(unittest.TestCase):
         self.assertEqual(patched.call_count if hasattr(patched, "call_count") else 3, 3)
 
     def test_success_on_first_try_does_not_retry(self):
-        with self.fake(["data"]) as patched, mock.patch.object(check.time, "sleep") as sleep:
+        with self.fake(["data"]), mock.patch.object(check.time, "sleep") as sleep:
             check.bash_retry("probe", Path("setup"), attempts=3)
         sleep.assert_not_called()
 

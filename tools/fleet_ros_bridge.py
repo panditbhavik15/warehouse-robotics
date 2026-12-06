@@ -56,6 +56,7 @@ from valtoryn_facility.dispatch import Capability, OrderRequest, RobotState  # n
 from valtoryn_facility.exporters import vehicle_state  # noqa: E402
 from valtoryn_facility.facility_model import load_facility  # noqa: E402
 from valtoryn_facility.goal_tracker import ADVANCE, GIVE_UP, GoalTracker  # noqa: E402
+from valtoryn_facility.occupancy import StallDetector  # noqa: E402
 
 import valtoryn_interfaces.msg as iface_msgs  # noqa: E402
 import valtoryn_interfaces.srv as iface_srvs  # noqa: E402
@@ -164,6 +165,7 @@ class FleetBridge(Node):
         }
         self._t0 = time.monotonic()
         self._last_tick = self._t0
+        self._stalls = StallDetector()
 
         latched = QoSProfile(
             depth=1,
@@ -371,6 +373,9 @@ class FleetBridge(Node):
         t = self._now()
         self.coordinator.tick(dt, t=t)
         self.coordinator.assign_pending(t=t)
+        for event in self._stalls.check(self.coordinator, t):
+            self.coordinator.record_event(t, f"{event.kind} {event.robot_id}: {event.detail}")
+            self.get_logger().warn(f"{event.kind} {event.robot_id}: {event.detail}")
         for robot_id in self._robots:
             if self.coordinator.active_order(robot_id) is None:
                 self.coordinator.maybe_send_to_charge(robot_id, t=t)
@@ -526,6 +531,11 @@ class FleetBridge(Node):
             f"{robot_id}: goal to {goal.target} failed ({resolution.reason}); "
             f"{'giving up' if resolution.kind == GIVE_UP else f'retry, failure {failures}'}"
         )
+        if resolution.kind == GIVE_UP and order is None and robot_id in self.coordinator.charge_tasks:
+            # A charge route that cannot be driven: hold the robot where it
+            # is (corridor stays reserved) instead of retrying forever.
+            self.coordinator.abort_charge(robot_id, t=self._now(), reason=resolution.reason)
+            return
         if resolution.kind == GIVE_UP and order is not None and goal.order_id == order_id:
             try:
                 self.coordinator.report_outcome(order.order_id, False, t=self._now())

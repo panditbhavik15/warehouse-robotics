@@ -87,3 +87,11 @@ the R05 §8 overlap-of-uncertainty-intervals rule with δ set from measured hard
 | SIM-7 | Warehouse world authoring (geometry from site survey) | SR-5 |
 | SIM-8 | Which simulation evidence (if any) ISO 3691-4:2023 verification accepts | R05 U8 → safety workstream |
 | SIM-9 | Gazebo battery `fix_issue_225` verification on pinned version | R05 §3.7 |
+
+## Known differences between the simulated base and the reference hardware description
+
+Recorded here so simulation results are not read as results for a different drivetrain (QA audit issue #82). Status: **[FACT]** read from the repository files named; nothing here is measured.
+
+- **Wheel layout.** `tools/gen_urdf.py` generates four wheel links (`fl`, `fr`, `rl`, `rr`) with low lateral friction (`mu2 = 0.05`), i.e. a 4-wheel skid-steer base driven as left/right wheel pairs; the chassis module manifest declares the same four wheel frames. The drive configuration (`config/drives/ref-amr-diff-v1.yaml`) and the documentation's "differential-drive AMR" describe two drive nodes (left and right). Which physical layout the reference robot will have is **[UNRESOLVED]**.
+- **Odometry calibration.** `wheel_separation_multiplier: 1.20` in `controllers.yaml`/`controllers_amr02.yaml` compensates simulated skid-steer slip. It is a simulation calibration only and must be re-derived on any real chassis (E3 protocol).
+- **Geometry duplication.** `wheel_separation` and `wheel_radius` are repeated in the controller files; `tests/test_controller_config.py` checks they equal `config/robots/ref-amr-diff-v1.yaml`.

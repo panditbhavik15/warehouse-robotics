@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT / "src" / "valtoryn_drive"))
 from valtoryn_drive import canopen as co  # noqa: E402
 from valtoryn_drive.canopen import CanFrame, CiA402State  # noqa: E402
 from valtoryn_drive.daemon import DriveDaemon, JointSpec  # noqa: E402
-from valtoryn_drive.virtual_bus import VirtualCanBus, open_bus  # noqa: E402
+from valtoryn_drive.virtual_bus import VirtualCanBus  # noqa: E402
 from valtoryn_drive.virtual_drive import (  # noqa: E402
     DriveConfig,
     VirtualCiA402Drive,
