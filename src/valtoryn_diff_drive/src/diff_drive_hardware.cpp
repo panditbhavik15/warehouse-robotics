@@ -5,6 +5,7 @@
 #include <limits>
 #include <memory>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -14,6 +15,13 @@
 namespace valtoryn_diff_drive
 {
 
+namespace
+{
+// Bounds for the blocking daemon round trip made in every read()/write().
+constexpr int kMinDaemonTimeoutMs = 10;
+constexpr int kMaxDaemonTimeoutMs = 2000;
+}  // namespace
+
 CallbackReturn DiffDriveHardware::on_init(
   const hardware_interface::HardwareComponentInterfaceParams & params)
 {
@@ -22,15 +30,35 @@ CallbackReturn DiffDriveHardware::on_init(
     return CallbackReturn::ERROR;
   }
 
-  // Read hardware parameters from URDF <ros2_control> tag
+  // Read hardware parameters from URDF <ros2_control> tag.
+  // `mock_hardware` must be given explicitly: silently defaulting to mock
+  // would let a physical configuration with a misspelled or missing parameter
+  // run as a loopback that reports the commanded velocity as measured.
   auto mock_it = info_.hardware_parameters.find("mock_hardware");
-  if (mock_it != info_.hardware_parameters.end())
+  if (mock_it == info_.hardware_parameters.end())
   {
-    mock_hardware_ = (mock_it->second == "true" || mock_it->second == "1");
+    RCLCPP_FATAL(
+      rclcpp::get_logger("DiffDriveHardware"),
+      "Hardware parameter 'mock_hardware' is required (\"true\" for the software "
+      "loopback, \"false\" for the drive daemon backend); refusing to guess.");
+    return CallbackReturn::ERROR;
+  }
+  if (mock_it->second == "true" || mock_it->second == "1")
+  {
+    mock_hardware_ = true;
+  }
+  else if (mock_it->second == "false" || mock_it->second == "0")
+  {
+    mock_hardware_ = false;
   }
   else
   {
-    mock_hardware_ = true;  // Default to mock mode for safe simulation / bringup
+    RCLCPP_FATAL(
+      rclcpp::get_logger("DiffDriveHardware"),
+      "Hardware parameter 'mock_hardware' has invalid value '%s' "
+      "(expected true/false/1/0).",
+      mock_it->second.c_str());
+    return CallbackReturn::ERROR;
   }
 
   auto can_it = info_.hardware_parameters.find("can_interface");
@@ -47,16 +75,37 @@ CallbackReturn DiffDriveHardware::on_init(
   {
     drive_daemon_url_ = url_it->second;
   }
+  // The daemon round trip runs inside the control cycle (read and write), so
+  // the timeout must stay small: a slow reply stalls every controller. An
+  // invalid value is an error, never silently replaced by a default.
   auto timeout_it = info_.hardware_parameters.find("daemon_timeout_ms");
   if (timeout_it != info_.hardware_parameters.end())
   {
     try
     {
-      daemon_timeout_ms_ = std::stoi(timeout_it->second);
+      std::size_t parsed_chars = 0;
+      daemon_timeout_ms_ = std::stoi(timeout_it->second, &parsed_chars);
+      if (parsed_chars != timeout_it->second.size())
+      {
+        throw std::invalid_argument("trailing characters");
+      }
     }
     catch (const std::exception &)
     {
-      daemon_timeout_ms_ = 2000;
+      RCLCPP_FATAL(
+        rclcpp::get_logger("DiffDriveHardware"),
+        "Hardware parameter 'daemon_timeout_ms' has invalid value '%s' "
+        "(expected an integer number of milliseconds).",
+        timeout_it->second.c_str());
+      return CallbackReturn::ERROR;
+    }
+    if (daemon_timeout_ms_ < kMinDaemonTimeoutMs || daemon_timeout_ms_ > kMaxDaemonTimeoutMs)
+    {
+      RCLCPP_FATAL(
+        rclcpp::get_logger("DiffDriveHardware"),
+        "Hardware parameter 'daemon_timeout_ms' = %d is out of range [%d, %d] ms.",
+        daemon_timeout_ms_, kMinDaemonTimeoutMs, kMaxDaemonTimeoutMs);
+      return CallbackReturn::ERROR;
     }
   }
   physical_daemon_mode_ = !mock_hardware_;
@@ -312,9 +361,16 @@ hardware_interface::return_type DiffDriveHardware::write(
     // Clamp non-finite commands to zero — the daemon is the authority on
     // limits, but NaN must never reach the wire.
     std::vector<double> cmds(joint_names_.size(), 0.0);
+    bool faulted = false;
+    for (size_t i = 0; i < last_feedback_.size() && i < joint_names_.size(); ++i)
+    {
+      faulted = faulted || last_feedback_[i].fault;
+    }
     for (size_t i = 0; i < joint_names_.size(); ++i)
     {
-      cmds[i] = std::isfinite(hw_commands_[i]) ? hw_commands_[i] : 0.0;
+      // After a drive fault only zero setpoints are sent, whatever the
+      // controller requested (the fault is reported via ERROR below).
+      cmds[i] = (!faulted && std::isfinite(hw_commands_[i])) ? hw_commands_[i] : 0.0;
     }
     if (!daemon_client_.command(joint_names_, cmds, last_feedback_))
     {

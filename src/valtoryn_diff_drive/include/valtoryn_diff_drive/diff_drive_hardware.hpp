@@ -54,7 +54,7 @@ private:
   bool physical_daemon_mode_{false};
   std::string can_interface_{"can0"};
   std::string drive_daemon_url_{"tcp://127.0.0.1:7700"};
-  int daemon_timeout_ms_{2000};
+  int daemon_timeout_ms_{100};  // blocking round trip inside the control cycle
   std::vector<std::string> joint_names_;
 
   // Physical backend state (drive daemon over TCP, ADR-014)
