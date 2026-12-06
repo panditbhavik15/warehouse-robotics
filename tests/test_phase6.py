@@ -143,7 +143,7 @@ class TestVdaFactsheet(unittest.TestCase):
         self.assertEqual(fs["manufacturer"], "valtoryn")
         self.assertEqual(fs["serialNumber"], "SN-001")
         self.assertEqual(fs["variant"], "diff-v1")
-        self.assertIn("vda5050/v3/order/valtoryn/SN-001", fs["topics"]["order"])
+        self.assertIn("vda5050/v3/valtoryn/SN-001/order", fs["topics"]["order"])
         self.assertEqual(len(fs["modules"]), 3)
         self.assertTrue(any("diff_drive_hw" in c for c in fs["capabilities"]))
 
