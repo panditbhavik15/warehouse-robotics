@@ -61,7 +61,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from .coordinator import FleetCoordinator, Order, OrderState
 from .dispatch import OrderRequest, RobotState
@@ -71,6 +71,9 @@ from .state_io import save_state
 API_PREFIX = "/api/v1"
 API_VERSION = "v1"
 MAX_BODY_BYTES = 1 << 20
+# Client-chosen order ids appear in URL paths, logs and state files, so they are
+# restricted to a conservative, URL-safe alphabet.
+ORDER_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
 ROBOT_NOT_FOUND = "ROBOT_NOT_FOUND"
 ORDER_NOT_FOUND = "ORDER_NOT_FOUND"
 
@@ -334,6 +337,13 @@ class OrderService:
                 raise ApiError(400, "INVALID_REQUEST", "'priority' must be an integer")
 
             order_id = self._string(body, "order_id", required=False)
+            if order_id and not ORDER_ID_PATTERN.fullmatch(order_id):
+                raise ApiError(
+                    400,
+                    "INVALID_REQUEST",
+                    "'order_id' must be 1-64 characters from A-Z a-z 0-9 . _ : - "
+                    "and start with a letter or digit",
+                )
             created = key not in self._keys
             request = OrderRequest(
                 order_id=order_id or self._next_order_id(),
@@ -494,6 +504,18 @@ class FleetApiHandler(BaseHTTPRequestHandler):
 
     server_version = "ValtorynFleetAPI/0.1"
     protocol_version = "HTTP/1.1"
+    # Idle/slow clients must not pin a thread forever (slow-loris). This is
+    # the socket timeout applied by StreamRequestHandler.setup(); it covers
+    # the TLS handshake, header and body reads.
+    timeout = 30.0
+
+    def setup(self) -> None:
+        if isinstance(self.request, ssl.SSLSocket):
+            # The handshake runs here, in the per-connection thread, so one
+            # client that connects and stays silent cannot block accept().
+            self.request.settimeout(self.timeout)
+            self.request.do_handshake()
+        super().setup()
 
     ROUTES: tuple[tuple[str, str, str], ...] = (
         ("GET", rf"{_PREFIX}/health$", "get_health"),
@@ -598,6 +620,14 @@ class FleetApiHandler(BaseHTTPRequestHandler):
         if log is not None:
             log(format % args)
 
+    def _request_body_unread(self) -> bool:
+        """True if the client announced a body that has not been consumed."""
+        if getattr(self, "_body_read", False):
+            return False
+        length = (self.headers.get("Content-Length") or "").strip()
+        has_length = length not in ("", "0")
+        return has_length or self.headers.get("Transfer-Encoding") is not None
+
     def _send(
         self,
         status: int,
@@ -605,12 +635,18 @@ class FleetApiHandler(BaseHTTPRequestHandler):
         headers: dict[str, str] | None = None,
     ) -> None:
         body = json.dumps(payload, indent=2, default=str).encode("utf-8") + b"\n"
+        headers = dict(headers or {})
+        if self._request_body_unread():
+            # An unread body would be parsed as the next request on a
+            # keep-alive connection (request desync): close instead.
+            self.close_connection = True
+            headers["Connection"] = "close"
         try:
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
-            for name, value in (headers or {}).items():
+            for name, value in headers.items():
                 self.send_header(name, value)
             self.end_headers()
             if self.command != "HEAD":
@@ -619,6 +655,13 @@ class FleetApiHandler(BaseHTTPRequestHandler):
             pass
 
     def _read_json(self) -> dict[str, Any]:
+        if self.headers.get("Transfer-Encoding") is not None:
+            raise ApiError(
+                411,
+                "LENGTH_REQUIRED",
+                "chunked/transfer-encoded request bodies are not supported; "
+                "send a Content-Length",
+            )
         raw_length = self.headers.get("Content-Length")
         if not raw_length:
             return {}
@@ -635,6 +678,7 @@ class FleetApiHandler(BaseHTTPRequestHandler):
                 f"request body exceeds {MAX_BODY_BYTES} bytes",
             )
         raw = self.rfile.read(length)
+        self._body_read = True
         if not raw.strip():
             return {}
         try:
@@ -648,6 +692,7 @@ class FleetApiHandler(BaseHTTPRequestHandler):
         return document
 
     def _route(self, method: str) -> None:
+        self._body_read = False  # per-request (handler is reused on keep-alive)
         if self._rate_limited():
             self._send(
                 429,
@@ -734,6 +779,11 @@ class FleetApiHandler(BaseHTTPRequestHandler):
             },
         )
 
+    @staticmethod
+    def _param(match: re.Match[str], name: str) -> str:
+        """Path parameter with percent-escapes decoded (after route splitting)."""
+        return unquote(match.group(name))
+
     def _idempotency_key(self) -> str | None:
         return self.headers.get("Idempotency-Key")
 
@@ -758,7 +808,7 @@ class FleetApiHandler(BaseHTTPRequestHandler):
     def get_order(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
     ) -> dict[str, Any]:
-        return self.service.order(match.group("order_id"))
+        return self.service.order(self._param(match, "order_id"))
 
     def post_order(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
@@ -773,12 +823,12 @@ class FleetApiHandler(BaseHTTPRequestHandler):
     def post_outcome(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
     ) -> dict[str, Any]:
-        return self.service.report_outcome(match.group("order_id"), body)
+        return self.service.report_outcome(self._param(match, "order_id"), body)
 
     def post_verification(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
     ) -> dict[str, Any]:
-        return self.service.resolve_verification(match.group("order_id"), body)
+        return self.service.resolve_verification(self._param(match, "order_id"), body)
 
     def post_dispatch(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
@@ -794,22 +844,22 @@ class FleetApiHandler(BaseHTTPRequestHandler):
     def get_robot(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
     ) -> dict[str, Any]:
-        return self.service.robot(match.group("robot_id"))
+        return self.service.robot(self._param(match, "robot_id"))
 
     def post_position(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
     ) -> dict[str, Any]:
-        return self.service.robot_position(match.group("robot_id"), body)
+        return self.service.robot_position(self._param(match, "robot_id"), body)
 
     def post_completed(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
     ) -> tuple[int, dict[str, Any]]:
-        return self.service.robot_completed(match.group("robot_id"), body)
+        return self.service.robot_completed(self._param(match, "robot_id"), body)
 
     def post_connectivity(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
     ) -> dict[str, Any]:
-        return self.service.robot_connectivity(match.group("robot_id"), body)
+        return self.service.robot_connectivity(self._param(match, "robot_id"), body)
 
     def get_snapshot(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
@@ -859,7 +909,28 @@ class FleetApiServer(ThreadingHTTPServer):
         self._bucket_flush_at = 0.0
         self.audit_log_path = None
         self._audit_lock = threading.Lock()
+        self.ssl_context: ssl.SSLContext | None = None
         super().__init__(server_address, FleetApiHandler)
+
+    def get_request(self):  # type: ignore[no-untyped-def]
+        conn, addr = super().get_request()
+        if self.ssl_context is not None:
+            # Wrap per connection without handshaking here: the handshake is
+            # performed (with a timeout) in the handler thread.
+            conn = self.ssl_context.wrap_socket(
+                conn, server_side=True, do_handshake_on_connect=False
+            )
+        return conn, addr
+
+    def handle_error(self, request, client_address) -> None:  # type: ignore[no-untyped-def]
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ssl.SSLError, OSError, TimeoutError)):
+            # Failed handshakes, resets and timeouts are routine client
+            # behaviour, not server faults: log one line, no traceback.
+            if self.log is not None:
+                self.log(f"connection from {client_address[0]} dropped: {exc}")
+            return
+        super().handle_error(request, client_address)
 
     def load_rate_buckets(self, path: str | Path) -> None:
         """Restore persisted rate-limit buckets (best effort)."""
@@ -924,8 +995,9 @@ def make_server(
             server.server_close()
             raise ValueError("certfile and keyfile must be given together")
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(certfile, keyfile)
-        server.socket = context.wrap_socket(server.socket, server_side=True)
+        server.ssl_context = context
     return server
 
 

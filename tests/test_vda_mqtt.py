@@ -143,11 +143,18 @@ class InboundOrderTest(unittest.TestCase):
             "orderId": "vda-order-1",
             "orderUpdateId": 0,
             "nodes": [
-                {"nodeId": "pick_1", "sequenceId": 0, "released": True},
-                {"nodeId": "drop_1", "sequenceId": 1, "released": True},
+                {"nodeId": "pick_1", "sequenceId": 0, "released": True, "actions": []},
+                {"nodeId": "drop_1", "sequenceId": 1, "released": True, "actions": []},
             ],
             "edges": [
-                {"edgeId": "e_pick1_drop1", "sequenceId": 0, "released": True}
+                {
+                    "edgeId": "e_pick1_drop1",
+                    "sequenceId": 0,
+                    "released": True,
+                    "startNodeId": "pick_1",
+                    "endNodeId": "drop_1",
+                    "actions": [],
+                }
             ],
         }
         doc.update(overrides)
@@ -181,7 +188,13 @@ class InboundOrderTest(unittest.TestCase):
         gateway.connect("broker", 1883)
         client.inject(
             order_topic("valtoryn", "AMR-001"),
-            self._order(nodes=[{"nodeId": "nope", "sequenceId": 0}]),
+            self._order(
+                nodes=[
+                    {"nodeId": "nope", "sequenceId": 0, "released": True, "actions": []},
+                    {"nodeId": "nope2", "sequenceId": 1, "released": True, "actions": []},
+                ],
+                edges=[],
+            ),
         )
         self.assertEqual(service.orders(), [])
         self.assertTrue(errors)
@@ -198,6 +211,56 @@ class InboundOrderTest(unittest.TestCase):
 
         client.on_message(client, None, Bad())
         self.assertTrue(any("undecodable" in e for e in errors))
+
+
+    def _inject_raw(self, payload):
+        gateway, client, service = make_gateway()
+        errors = []
+        gateway._on_error = errors.append
+        gateway.connect("broker", 1883)
+
+        class Msg:
+            topic = order_topic("valtoryn", "AMR-001")
+
+        Msg.payload = payload
+        client.on_message(client, None, Msg())  # must not raise
+        return errors, service
+
+    def test_non_utf8_payload_is_reported_not_raised(self):
+        errors, service = self._inject_raw(b"\xff\xfe\x00bad")
+        self.assertTrue(any("undecodable" in e for e in errors), errors)
+        self.assertEqual(service.orders(), [])
+
+    def test_non_object_json_is_reported_not_raised(self):
+        for payload in (b"[]", b"3", b'"text"', b"null"):
+            with self.subTest(payload=payload):
+                errors, service = self._inject_raw(payload)
+                self.assertTrue(any("JSON object" in e for e in errors), errors)
+                self.assertEqual(service.orders(), [])
+
+    def test_schema_invalid_order_is_rejected(self):
+        gateway, client, service = make_gateway()
+        errors = []
+        gateway._on_error = errors.append
+        gateway.connect("broker", 1883)
+        bad = self._order()
+        del bad["nodes"][0]["actions"]  # required by the v3 order schema
+        client.inject(order_topic("valtoryn", "AMR-001"), bad)
+        self.assertEqual(service.orders(), [])
+        self.assertTrue(any("schema violation" in e for e in errors), errors)
+
+    def test_handler_exception_never_escapes_the_mqtt_thread(self):
+        gateway, client, service = make_gateway()
+        errors = []
+        gateway._on_error = errors.append
+        gateway.connect("broker", 1883)
+
+        def boom(robot_id, document):
+            raise RuntimeError("handler bug")
+
+        gateway.set_order_handler("amr_01", boom)
+        client.inject(order_topic("valtoryn", "AMR-001"), self._order())
+        self.assertTrue(any("handler bug" in e for e in errors), errors)
 
 
 class OutboundStateTest(unittest.TestCase):

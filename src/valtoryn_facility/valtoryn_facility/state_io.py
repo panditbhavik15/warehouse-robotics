@@ -4,8 +4,9 @@
 The order API skeleton is in-memory only; this module adds an honest,
 versioned persistence format so a service restart does not lose orders,
 idempotency keys, lane reservations, in-flight routes, charge tasks or
-robot state. It is a single JSON document written atomically (tmp file +
-replace); it is not a database and provides no replication.
+robot state. It is a single JSON document written durably and atomically
+(unique tmp file, fsync, replace, directory fsync); it is not a database and
+provides no replication.
 
 What is preserved across a restart:
 
@@ -29,6 +30,7 @@ import hashlib
 import hmac
 import json
 import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -41,27 +43,62 @@ STATE_VERSION = 1
 CHECKSUM_FIELD = "checksum"
 
 
-def _checksum(document: dict[str, Any]) -> str:
-    """SHA-256 over the canonical JSON of the document minus its checksum."""
-    payload = {k: v for k, v in document.items() if k != CHECKSUM_FIELD}
-    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
-def _verify_checksum(document: dict[str, Any], path: Path) -> None:
-    recorded = document.get(CHECKSUM_FIELD)
-    if recorded is None:
-        return  # legacy file written before checksums existed
-    if not isinstance(recorded, str) or not hmac.compare_digest(
-        recorded, _checksum(document)
-    ):
-        raise StateFormatError(
-            f"{path}: state checksum mismatch — file is corrupt or tampered"
-        )
+ALGORITHM_FIELD = "checksum_alg"
+ALG_SHA256 = "sha256"
+ALG_HMAC_SHA256 = "hmac-sha256"
 
 
 class StateFormatError(ValueError):
     """Raised when a state document is malformed or from a newer format."""
+
+
+def _checksum(document: dict[str, Any], key: bytes | None = None) -> str:
+    """Digest over the canonical JSON of the document minus its checksum.
+
+    Without ``key`` this is a plain SHA-256: it detects accidental corruption
+    only, since anyone who can edit the file can recompute it. With ``key`` it
+    is HMAC-SHA-256, which also detects deliberate edits by anyone without the
+    key. The algorithm name is part of the digested payload."""
+    payload = {k: v for k, v in document.items() if k != CHECKSUM_FIELD}
+    canonical = json.dumps(
+        payload, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    if key is not None:
+        return hmac.new(key, canonical, hashlib.sha256).hexdigest()
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def _verify_checksum(
+    document: dict[str, Any],
+    path: Path,
+    key: bytes | None = None,
+    allow_unchecksummed: bool = False,
+) -> None:
+    recorded = document.get(CHECKSUM_FIELD)
+    if recorded is None:
+        if allow_unchecksummed and key is None:
+            return  # explicit one-time migration of a pre-checksum file
+        raise StateFormatError(
+            f"{path}: state file has no checksum; refusing to load it "
+            "(pre-checksum files need allow_unchecksummed=True, and never "
+            "when an integrity key is configured)"
+        )
+    algorithm = document.get(ALGORITHM_FIELD, ALG_SHA256)
+    if key is not None and algorithm != ALG_HMAC_SHA256:
+        raise StateFormatError(
+            f"{path}: integrity key configured but the file is not "
+            f"{ALG_HMAC_SHA256}-protected (downgrade refused)"
+        )
+    if key is None and algorithm == ALG_HMAC_SHA256:
+        raise StateFormatError(
+            f"{path}: file is {ALG_HMAC_SHA256}-protected; the integrity key is required"
+        )
+    if not isinstance(recorded, str) or not hmac.compare_digest(
+        recorded, _checksum(document, key)
+    ):
+        raise StateFormatError(
+            f"{path}: state checksum mismatch — file is corrupt or tampered"
+        )
 
 
 def _capability_to_dict(capability: Capability) -> dict[str, Any]:
@@ -322,23 +359,65 @@ def coordinator_from_dict(
     return coordinator
 
 
-def save_state(coordinator: FleetCoordinator, path: str | Path) -> Path:
-    """Write coordinator state atomically (tmp file + replace)."""
+def _fsync_directory(directory: Path) -> None:
+    """Flush a directory entry so the rename survives a crash (POSIX)."""
+    try:
+        fd = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return  # e.g. Windows: directories cannot be opened this way
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def save_state(
+    coordinator: FleetCoordinator, path: str | Path, key: bytes | None = None
+) -> Path:
+    """Write coordinator state durably and atomically.
+
+    The document goes to a uniquely named temporary file in the target
+    directory (two writers can never share one), is flushed and fsynced, then
+    renamed over ``path`` and the directory is fsynced, so a crash leaves
+    either the old or the new file — never a truncated one. ``key`` selects
+    HMAC-SHA-256 integrity (see :func:`_checksum`)."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     document = coordinator_to_dict(coordinator)
-    document[CHECKSUM_FIELD] = _checksum(document)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(
-        json.dumps(document, indent=2, sort_keys=True),
-        encoding="utf-8",
+    document[ALGORITHM_FIELD] = ALG_HMAC_SHA256 if key is not None else ALG_SHA256
+    document[CHECKSUM_FIELD] = _checksum(document, key)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=path.parent, prefix=path.name + ".", suffix=".tmp"
     )
-    os.replace(tmp, path)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(document, indent=2, sort_keys=True))
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    _fsync_directory(path.parent)
     return path
 
 
-def load_state(facility: FacilityMap, path: str | Path) -> FleetCoordinator:
-    """Load coordinator state previously written by :func:`save_state`."""
+def load_state(
+    facility: FacilityMap,
+    path: str | Path,
+    key: bytes | None = None,
+    allow_unchecksummed: bool = False,
+) -> FleetCoordinator:
+    """Load coordinator state previously written by :func:`save_state`.
+
+    A checksum is mandatory. ``allow_unchecksummed`` exists only to migrate a
+    file written before checksums existed; it is refused when ``key`` is set.
+    ``key`` must match the key used to write an HMAC-protected file."""
     path = Path(path)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -346,5 +425,7 @@ def load_state(facility: FacilityMap, path: str | Path) -> FleetCoordinator:
         raise
     except json.JSONDecodeError as exc:
         raise StateFormatError(f"{path}: invalid JSON: {exc}") from exc
-    _verify_checksum(data, path)
+    if not isinstance(data, dict):
+        raise StateFormatError(f"{path}: state document must be a JSON object")
+    _verify_checksum(data, path, key, allow_unchecksummed)
     return coordinator_from_dict(facility, data)

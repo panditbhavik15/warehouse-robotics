@@ -49,6 +49,13 @@ def main(argv: list[str] | None = None) -> int:
         "--period", type=float, default=0.01, help="control period, seconds"
     )
     parser.add_argument(
+        "--command-timeout",
+        type=float,
+        default=0.5,
+        help="seconds without a 'command' before non-zero velocity targets are "
+        "forced to zero (0 disables; bench use only)",
+    )
+    parser.add_argument(
         "--eds",
         default=None,
         help="per-drive EDS mapping file (PDO layout, scaling, heartbeat/guard)",
@@ -66,6 +73,7 @@ def main(argv: list[str] | None = None) -> int:
         control_period=args.period,
         bitrate=args.bitrate,
         eds=eds,
+        command_timeout=args.command_timeout,
     )
     daemon.start_control_loop()
     host, _, port = args.listen.rpartition(":")
