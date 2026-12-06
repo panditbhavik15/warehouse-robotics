@@ -102,6 +102,12 @@ def main(argv: list[str] | None = None) -> int:
         help="append a JSON line per request to this file",
     )
     parser.add_argument(
+        "--allow-unchecksummed-state",
+        action="store_true",
+        help="one-time migration: accept a --state-file written before state "
+        "checksums existed (it is re-written with a checksum on the next save)",
+    )
+    parser.add_argument(
         "--self-check",
         action="store_true",
         help="serve briefly, request /health over loopback, then exit",
@@ -128,7 +134,11 @@ def main(argv: list[str] | None = None) -> int:
 
     facility = load_facility(args.facility)
     if args.state_file is not None and args.state_file.exists():
-        coordinator = load_state(facility, args.state_file)
+        coordinator = load_state(
+            facility,
+            args.state_file,
+            allow_unchecksummed=args.allow_unchecksummed_state,
+        )
         print(f"restored coordinator state from {args.state_file}")
     else:
         coordinator = FleetCoordinator(facility, build_fleet())
