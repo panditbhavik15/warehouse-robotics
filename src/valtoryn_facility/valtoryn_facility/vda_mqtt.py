@@ -38,14 +38,26 @@ from __future__ import annotations
 import json
 import logging
 import threading
+from pathlib import Path
 from datetime import datetime, timezone
 from typing import Any, Callable, Protocol
 
 from .api import OrderService
 from .exporters import vehicle_state
-from .facility_model import FacilityMap
+from .facility_model import FacilityMap, repo_root
 
 log = logging.getLogger("valtoryn_facility.vda_mqtt")
+
+ORDER_SCHEMA_RELPATH = Path("schemas") / "vda5050" / "order.schema.json"
+
+
+def load_order_schema() -> dict[str, Any] | None:
+    """Load the vendored VDA 5050 v3 order schema, or None if not found."""
+    try:
+        path = repo_root() / ORDER_SCHEMA_RELPATH
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
 
 VDA_VERSION = "3.0.0"
 TOPIC_PREFIX = f"vda5050/v{VDA_VERSION.split('.')[0]}"
@@ -100,6 +112,7 @@ class VdaMqttGateway:
         client: MqttClientLike | None = None,
         client_factory: Callable[[], MqttClientLike] | None = None,
         on_error: Callable[[str], None] | None = None,
+        order_schema: dict[str, Any] | None = None,
     ) -> None:
         """``robots`` maps robot_id -> serialNumber used in topics.
 
@@ -117,6 +130,12 @@ class VdaMqttGateway:
         self._on_error = on_error or (lambda msg: log.warning("%s", msg))
         self._order_handlers: dict[str, OrderHandler] = {}
         self._lock = threading.Lock()
+        self._order_schema = order_schema if order_schema is not None else load_order_schema()
+        if self._order_schema is None:
+            log.warning(
+                "VDA 5050 order schema not found: inbound orders get structural "
+                "checks only, not full schema validation"
+            )
 
     # ---- connection ----------------------------------------------------
     def connect(
@@ -151,22 +170,65 @@ class VdaMqttGateway:
 
     # ---- inbound orders -------------------------------------------------
     def _on_message(self, client: Any, userdata: Any, msg: Any) -> None:
+        """paho network-thread callback: must never raise."""
         topic = getattr(msg, "topic", "")
         try:
+            self._handle_message(topic, msg)
+        except Exception as exc:  # noqa: BLE001 - keep the MQTT loop alive
+            self._on_error(f"unhandled error processing {topic}: {type(exc).__name__}: {exc}")
+
+    def _handle_message(self, topic: str, msg: Any) -> None:
+        try:
             document = json.loads(msg.payload)
-        except (json.JSONDecodeError, TypeError) as exc:
+        except (ValueError, TypeError) as exc:  # JSON and UTF-8 decode errors
             self._on_error(f"undecodable order on {topic}: {exc}")
+            return
+        if not isinstance(document, dict):
+            self._on_error(
+                f"order on {topic} must be a JSON object, got {type(document).__name__}"
+            )
             return
         serial = topic.rsplit("/", 1)[-1]
         robot_id = self._serial_to_robot.get(serial)
         if robot_id is None:
             self._on_error(f"order on unknown serialNumber {serial!r}")
             return
+        problem = self._validate_order(document)
+        if problem is not None:
+            self._on_error(f"order on {topic} rejected: {problem}")
+            return
         handler = self._order_handlers.get(robot_id)
         if handler is not None:
             handler(robot_id, document)
         else:
             self._default_order_handler(robot_id, document)
+
+    def _validate_order(self, document: dict[str, Any]) -> str | None:
+        """Return a description of why the order is invalid, or None."""
+        if self._order_schema is not None:
+            try:
+                import jsonschema
+            except ImportError:  # pragma: no cover - optional dependency
+                jsonschema = None  # type: ignore[assignment]
+            if jsonschema is not None:
+                error = jsonschema.exceptions.best_match(
+                    jsonschema.Draft202012Validator(self._order_schema).iter_errors(
+                        document
+                    )
+                )
+                if error is not None:
+                    where = "/".join(str(p) for p in error.absolute_path) or "<root>"
+                    return f"schema violation at {where}: {error.message}"
+                return None
+        # Structural fallback when the schema or jsonschema is unavailable.
+        if not isinstance(document.get("orderId"), str) or not document["orderId"]:
+            return "'orderId' must be a non-empty string"
+        nodes = document.get("nodes")
+        if not isinstance(nodes, list) or not all(
+            isinstance(n, dict) and isinstance(n.get("nodeId"), str) for n in nodes
+        ):
+            return "'nodes' must be a list of objects with a string 'nodeId'"
+        return None
 
     def set_order_handler(self, robot_id: str, handler: OrderHandler) -> None:
         """Override how an inbound VDA order is turned into work."""
