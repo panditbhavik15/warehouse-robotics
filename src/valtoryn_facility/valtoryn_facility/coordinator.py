@@ -151,6 +151,7 @@ def _request_differences(old: OrderRequest, new: OrderRequest) -> list[str]:
         "dropoff_node",
         "require_verified",
         "priority",
+        "robot_id",
     )
     return [f for f in fields if getattr(old, f) != getattr(new, f)]
 

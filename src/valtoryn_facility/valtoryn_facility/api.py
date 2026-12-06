@@ -358,6 +358,9 @@ class OrderService:
             if not isinstance(priority, int) or isinstance(priority, bool):
                 raise ApiError(400, "INVALID_REQUEST", "'priority' must be an integer")
 
+            target_robot = self._string(body, "robot_id", required=False)
+            if target_robot and target_robot not in self.coordinator.robots:
+                raise ApiError(400, "INVALID_REQUEST", f"unknown robot {target_robot!r}")
             order_id = self._string(body, "order_id", required=False)
             if order_id and not ORDER_ID_PATTERN.fullmatch(order_id):
                 raise ApiError(
@@ -378,6 +381,7 @@ class OrderService:
                 dropoff_node=dropoff_node,
                 require_verified=require_verified,
                 priority=priority,
+                robot_id=target_robot,
             )
             existing_id = self._keys.get(key)
             if order_id and existing_id is not None and existing_id != order_id:

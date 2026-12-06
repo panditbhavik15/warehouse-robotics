@@ -65,6 +65,7 @@ TOPIC_PREFIX = f"vda5050/v{VDA_VERSION.split('.')[0]}"
 TOPIC_ORDER = "order"
 TOPIC_STATE = "state"
 TOPIC_INSTANT_ACTIONS = "instantActions"
+TOPIC_CONNECTION = "connection"
 
 
 def _topic(manufacturer: str, serial_number: str, subtopic: str) -> str:
@@ -152,6 +153,8 @@ class VdaMqttGateway:
         self._client = client if client is not None else client_factory()
         self._on_error = on_error or (lambda msg: log.warning("%s", msg))
         self._order_handlers: dict[str, OrderHandler] = {}
+        self._header_ids: dict[tuple[str, str], int] = {}
+        self._header_lock = threading.Lock()
         self._lock = threading.Lock()
         self._order_schema = order_schema if order_schema is not None else load_order_schema()
         if self._order_schema is None:
@@ -175,8 +178,23 @@ class VdaMqttGateway:
         client.on_connect = self._on_connect  # type: ignore[attr-defined]
         if username is not None:
             client.username_pw_set(username, password or "")
-        if tls:
+        if tls is not None:  # {} = TLS with library defaults
             client.tls_set(**tls)
+        will_set = getattr(client, "will_set", None)
+        if callable(will_set):
+            # If the connection drops, the broker publishes OFFLINE per vehicle.
+            for rid, sn in self.robots.items():
+                if len(self.robots) == 1:  # MQTT allows a single will per client
+                    will_set(
+                        _topic(self.manufacturer, sn, TOPIC_CONNECTION),
+                        json.dumps(self.connection_document(rid, "CONNECTIONBROKEN")),
+                        qos=1,
+                        retain=True,
+                    )
+        if username is not None and tls is None:
+            self._on_error(
+                "WARNING: MQTT credentials are sent without TLS; pass tls={...}"
+            )
         client.connect(host, port)
         client.loop_start()
 
@@ -193,6 +211,7 @@ class VdaMqttGateway:
             ):
                 client.subscribe(topic, qos=1)
                 log.info("subscribed %s (robot %s)", topic, rid)
+            self.publish_connection(rid, "ONLINE")
 
     # ---- inbound orders -------------------------------------------------
     def _on_message(self, client: Any, userdata: Any, msg: Any) -> None:
@@ -292,11 +311,17 @@ class VdaMqttGateway:
         order_id = str(document.get("orderId", ""))
         nodes = document.get("nodes") or []
         node_ids = [str(n.get("nodeId", "")) for n in nodes]
-        node_ids = [n for n in node_ids if n in self.facility.nodes]
+        unknown = [n for n in node_ids if n not in self.facility.nodes]
+        if unknown:
+            # Never silently drop nodes: that would map pickup/dropoff onto
+            # the wrong places.
+            self._on_error(
+                f"order {order_id!r} on {robot_id}: node(s) {unknown} not in the facility map"
+            )
+            return
         if not order_id or len(node_ids) < 2:
             self._on_error(
-                f"order {order_id!r} on {robot_id}: need orderId and >=2 "
-                "horizon nodes that exist in the facility map"
+                f"order {order_id!r} on {robot_id}: need orderId and >=2 horizon nodes"
             )
             return
         body = {
@@ -305,6 +330,8 @@ class VdaMqttGateway:
             "required_capabilities": ["navigation.autonomous"],
             "pickup_node": node_ids[0],
             "dropoff_node": node_ids[-1],
+            # an order addressed to one vehicle is executed by that vehicle
+            "robot_id": robot_id,
         }
         try:
             self.service.submit_order(body, f"vda:{order_id}")
@@ -341,7 +368,7 @@ class VdaMqttGateway:
             battery=battery,
             driving=driving,
             charging=charging,
-            header_id=0,
+            header_id=self._next_header_id(robot_id, TOPIC_STATE),
             timestamp=datetime.now(timezone.utc).strftime(
                 "%Y-%m-%dT%H:%M:%S.%f"
             )[:-3] + "Z",
@@ -351,6 +378,35 @@ class VdaMqttGateway:
         if errors:
             document["errors"] = errors
         return document
+
+    def _next_header_id(self, robot_id: str, subtopic: str) -> int:
+        """headerId increases by one per message on each (vehicle, topic)."""
+        with self._header_lock:
+            key = (robot_id, subtopic)
+            value = self._header_ids.get(key, 0)
+            self._header_ids[key] = value + 1
+            return value
+
+    def connection_document(self, robot_id: str, state: str) -> dict[str, Any]:
+        """Connection message. The field names follow the repository's reading
+        of VDA 5050 v3 and were not checked against the specification text."""
+        return {
+            "headerId": self._next_header_id(robot_id, TOPIC_CONNECTION),
+            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
+            "version": VDA_VERSION,
+            "manufacturer": self.manufacturer,
+            "serialNumber": self.robots.get(robot_id, robot_id),
+            "connectionState": state,
+        }
+
+    def publish_connection(self, robot_id: str, state: str = "ONLINE") -> None:
+        sn = self.robots.get(robot_id, robot_id)
+        self._client.publish(
+            _topic(self.manufacturer, sn, TOPIC_CONNECTION),
+            json.dumps(self.connection_document(robot_id, state)),
+            qos=1,
+            retain=True,
+        )
 
     def publish_state(self, robot_id: str, document: dict[str, Any]) -> None:
         sn = self.robots.get(robot_id, robot_id)

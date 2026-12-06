@@ -61,6 +61,9 @@ class OrderRequest:
     dropoff_node: str
     require_verified: bool = True
     priority: int = 0
+    # When set, only this robot may take the order (e.g. a VDA 5050 order
+    # addressed to one vehicle). Empty means any eligible robot.
+    robot_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -144,7 +147,13 @@ def select_robot(
     reasons: list[str] = []
     retryable = False
     best: tuple[float, str, Assignment] | None = None
+    if order.robot_id and order.robot_id not in robots:
+        return Rejection(
+            order.order_id, INVALID_ORDER, f"unknown robot {order.robot_id!r}"
+        )
     for robot_id in sorted(robots):
+        if order.robot_id and robot_id != order.robot_id:
+            continue  # addressed to a different vehicle
         robot = robots[robot_id]
         # The capability gate is intrinsic to the robot and is reported before
         # transient state: a task no robot could ever perform must read as a

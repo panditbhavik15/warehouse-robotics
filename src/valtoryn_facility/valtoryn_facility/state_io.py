@@ -155,6 +155,7 @@ def _request_to_dict(request: OrderRequest) -> dict[str, Any]:
         "dropoff_node": request.dropoff_node,
         "require_verified": request.require_verified,
         "priority": request.priority,
+        "robot_id": request.robot_id,
     }
 
 
@@ -168,6 +169,7 @@ def _request_from_dict(data: dict[str, Any]) -> OrderRequest:
         dropoff_node=data["dropoff_node"],
         require_verified=bool(data.get("require_verified", True)),
         priority=int(data.get("priority", 0)),
+        robot_id=str(data.get("robot_id", "")),
     )
 
 
