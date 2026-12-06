@@ -571,7 +571,12 @@ class FleetApiHandler(BaseHTTPRequestHandler):
             return True  # liveness stays open for load balancers/probes
         header = self.headers.get("Authorization", "")
         expected = f"Bearer {token}"
-        return hmac.compare_digest(header, expected)
+        # Compare bytes: hmac.compare_digest raises TypeError for str operands
+        # containing non-ASCII characters, which a client controls.
+        return hmac.compare_digest(
+            header.encode("utf-8", "surrogateescape"),
+            expected.encode("utf-8", "surrogateescape"),
+        )
 
     # ---- plumbing -----------------------------------------------------
     def log_message(self, format: str, *args: Any) -> None:

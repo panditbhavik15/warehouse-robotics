@@ -471,6 +471,24 @@ class ApiAuthTestCase(unittest.TestCase):
             payload = exc.read()
             return exc.code, json.loads(payload) if payload.strip() else {}
 
+    def test_non_ascii_authorization_header_is_401_not_a_crash(self) -> None:
+        import socket
+
+        host, port = self.server.server_address[:2]
+        raw = (
+            f"GET {API_PREFIX}/robots HTTP/1.1\r\nHost: x\r\n"
+            "Authorization: Bearer caf\u00e9\r\nConnection: close\r\n\r\n"
+        ).encode("latin-1")
+        with socket.create_connection((host, port), timeout=5) as sock:
+            sock.sendall(raw)
+            reply = b""
+            while chunk := sock.recv(4096):
+                reply += chunk
+        self.assertTrue(reply.startswith(b"HTTP/1.1 401"), reply[:80])
+        # the server is still healthy afterwards
+        status, _ = self.request("GET", "/robots", token=self.TOKEN)
+        self.assertEqual(status, 200)
+
     def test_health_is_open_without_token(self) -> None:
         status, _ = self.request("GET", "/health")
         self.assertEqual(status, 200)
