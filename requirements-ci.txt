@@ -1,0 +1,6 @@
+# Python dependencies of the offline CI checks (static-and-unit-checks job).
+# Pinned so a new upstream release cannot change CI results unannounced;
+# bump deliberately (Dependabot opens the PRs). Versions are the ones the
+# suite was last verified against locally.
+PyYAML==6.0.3
+jsonschema==4.26.0
