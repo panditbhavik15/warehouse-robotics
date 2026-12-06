@@ -36,16 +36,52 @@ EXIT_CHECK_FAILED = 4
 
 
 def sh(cmd: list[str] | str, timeout: float = 30.0) -> subprocess.CompletedProcess:
-    if isinstance(cmd, str):
-        return subprocess.run(
-            cmd, shell=True, executable="/bin/bash",
-            capture_output=True, text=True, timeout=timeout,
+    """Run a command; a timeout is returned as ``returncode=124``, never raised.
+
+    A slow ``ros2`` CLI start under CI load must not abort the whole check
+    with a traceback (issue #137): callers decide what an empty/failed result
+    means."""
+    try:
+        if isinstance(cmd, str):
+            return subprocess.run(
+                cmd, shell=True, executable="/bin/bash",
+                capture_output=True, text=True, timeout=timeout,
+            )
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        def _text(value) -> str:
+            if value is None:
+                return ""
+            return value.decode(errors="replace") if isinstance(value, bytes) else value
+
+        return subprocess.CompletedProcess(
+            cmd, 124, _text(exc.stdout),
+            _text(exc.stderr) + f"[timed out after {timeout:g} s]",
         )
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
 
 
 def bash(script: str, setup: Path, timeout: float = 30.0) -> subprocess.CompletedProcess:
     return sh(f"source {setup} && {script}", timeout=timeout)
+
+
+def bash_retry(
+    script: str,
+    setup: Path,
+    timeout: float = 30.0,
+    attempts: int = 3,
+    ok=lambda result: bool(result.stdout.strip()),
+) -> subprocess.CompletedProcess:
+    """Retry a data-availability probe a bounded number of times.
+
+    A genuinely missing topic still fails after ``attempts`` tries; only a
+    one-off slow CLI start is absorbed."""
+    result = bash(script, setup, timeout)
+    for _ in range(attempts - 1):
+        if ok(result):
+            break
+        time.sleep(2.0)
+        result = bash(script, setup, timeout)
+    return result
 
 
 def generate_artifacts() -> bool:
@@ -291,11 +327,14 @@ def main() -> int:
             return EXIT_CHECK_FAILED
 
         # Sensor + TF checks
-        scan1 = bash("timeout 10 ros2 topic echo --once /scan --field ranges", setup, 20)
-        scan2 = bash("timeout 10 ros2 topic echo --once /amr02/scan --field ranges", setup, 20)
-        tf2 = bash(
+        scan1 = bash_retry("timeout 10 ros2 topic echo --once /scan --field ranges", setup, 20)
+        scan2 = bash_retry(
+            "timeout 10 ros2 topic echo --once /amr02/scan --field ranges", setup, 20
+        )
+        tf2 = bash_retry(
             "timeout 10 ros2 run tf2_ros tf2_echo amr02_odom amr02_base_link",
             setup, 20,
+            ok=lambda r: "Translation" in (r.stdout + r.stderr),
         )
         # tf2_echo prints resolved transforms as "Translation:"/"Rotation:"
         # lines and does not echo the frame names, so a successful lookup is
