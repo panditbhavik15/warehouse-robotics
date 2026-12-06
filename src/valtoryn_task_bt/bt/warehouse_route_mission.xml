@@ -1,6 +1,9 @@
 <?xml version="1.0"?>
 <!-- Valtoryn Multi-Waypoint Warehouse Route Mission.
      Navigates across multiple warehouse stations: Pick 1 -> Drop 1 -> Drop 2 -> Staging.
+
+     STATUS: DockRobot and payload nodes are fail-closed stubs; this mission
+     terminates with FAILURE at the first DockRobot.
 -->
 <root BTCPP_format="4">
   <BehaviorTree ID="WarehouseRouteMission">
