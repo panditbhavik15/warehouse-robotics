@@ -468,15 +468,36 @@ class FleetCoordinator:
             robot = self.robots[robot_id]
             robot.battery = min(1.0, robot.battery + self.charge_rate * dt)
             if robot.battery >= self.charge_resume:
-                self._release(robot_id)
-                robot.available = True
-                self.routes.pop(robot_id, None)
-                self.route_edges.pop(robot_id, None)
-                self.route_index.pop(robot_id, None)
-                self.charge_tasks.pop(robot_id, None)
-                self._log(
-                    t, f"{robot_id} charged to {robot.battery:.0%}; back in service"
-                )
+                self._finish_charge(robot_id, t)
+
+    def _finish_charge(self, robot_id: str, t: float) -> None:
+        robot = self.robots[robot_id]
+        self._release(robot_id)
+        robot.available = True
+        self.routes.pop(robot_id, None)
+        self.route_edges.pop(robot_id, None)
+        self.route_index.pop(robot_id, None)
+        self.charge_tasks.pop(robot_id, None)
+        self._log(t, f"{robot_id} charged to {robot.battery:.0%}; back in service")
+
+    def set_battery(self, robot_id: str, level: float, t: float = 0.0) -> None:
+        """Record a *reported* state of charge (0..1) and react to it.
+
+        This is the live-gateway counterpart of ``consume_distance``/``tick``
+        (which model battery in simulation): a docked robot that reports at or
+        above ``charge_resume`` returns to service, and an idle robot below
+        ``charge_threshold`` is sent to a charger. Raises ``ValueError`` for a
+        non-finite or out-of-range level and ``KeyError`` for an unknown robot."""
+        if not (level == level and 0.0 <= level <= 1.0):
+            raise ValueError(f"battery level must be within 0..1, got {level!r}")
+        robot = self.robots[robot_id]
+        robot.battery = float(level)
+        task = self.charge_tasks.get(robot_id)
+        if task is not None:
+            if task.docked and robot.battery >= self.charge_resume:
+                self._finish_charge(robot_id, t)
+        else:
+            self.maybe_send_to_charge(robot_id, t)
 
     def consume_distance(self, robot_id: str, distance: float) -> None:
         robot = self.robots[robot_id]
