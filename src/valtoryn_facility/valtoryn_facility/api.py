@@ -480,6 +480,18 @@ class FleetApiHandler(BaseHTTPRequestHandler):
 
     server_version = "ValtorynFleetAPI/0.1"
     protocol_version = "HTTP/1.1"
+    # Idle/slow clients must not pin a thread forever (slow-loris). This is
+    # the socket timeout applied by StreamRequestHandler.setup(); it covers
+    # the TLS handshake, header and body reads.
+    timeout = 30.0
+
+    def setup(self) -> None:
+        if isinstance(self.request, ssl.SSLSocket):
+            # The handshake runs here, in the per-connection thread, so one
+            # client that connects and stays silent cannot block accept().
+            self.request.settimeout(self.timeout)
+            self.request.do_handshake()
+        super().setup()
 
     ROUTES: tuple[tuple[str, str, str], ...] = (
         ("GET", rf"{_PREFIX}/health$", "get_health"),
@@ -868,7 +880,28 @@ class FleetApiServer(ThreadingHTTPServer):
         self._bucket_flush_at = 0.0
         self.audit_log_path = None
         self._audit_lock = threading.Lock()
+        self.ssl_context: ssl.SSLContext | None = None
         super().__init__(server_address, FleetApiHandler)
+
+    def get_request(self):  # type: ignore[no-untyped-def]
+        conn, addr = super().get_request()
+        if self.ssl_context is not None:
+            # Wrap per connection without handshaking here: the handshake is
+            # performed (with a timeout) in the handler thread.
+            conn = self.ssl_context.wrap_socket(
+                conn, server_side=True, do_handshake_on_connect=False
+            )
+        return conn, addr
+
+    def handle_error(self, request, client_address) -> None:  # type: ignore[no-untyped-def]
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ssl.SSLError, OSError, TimeoutError)):
+            # Failed handshakes, resets and timeouts are routine client
+            # behaviour, not server faults: log one line, no traceback.
+            if self.log is not None:
+                self.log(f"connection from {client_address[0]} dropped: {exc}")
+            return
+        super().handle_error(request, client_address)
 
     def load_rate_buckets(self, path: str | Path) -> None:
         """Restore persisted rate-limit buckets (best effort)."""
@@ -933,8 +966,9 @@ def make_server(
             server.server_close()
             raise ValueError("certfile and keyfile must be given together")
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(certfile, keyfile)
-        server.socket = context.wrap_socket(server.socket, server_side=True)
+        server.ssl_context = context
     return server
 
 
