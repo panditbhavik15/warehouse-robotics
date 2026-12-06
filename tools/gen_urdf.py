@@ -37,14 +37,38 @@ def fmt(v: float) -> str:
     return f"{v:.6f}".rstrip("0").rstrip(".") or "0"
 
 
-def inertial_mass_xml(parent: ET.Element, mass: float, ix: float, iy: float, iz: float):
+def inertial_mass_xml(
+    parent: ET.Element,
+    mass: float,
+    ix: float,
+    iy: float,
+    iz: float,
+    com_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0),
+):
     inertial = ET.SubElement(parent, "inertial")
+    ET.SubElement(inertial, "origin", xyz=" ".join(fmt(v) for v in com_xyz), rpy="0 0 0")
     ET.SubElement(inertial, "mass", value=fmt(mass))
     ET.SubElement(
         inertial, "inertia",
         ixx=fmt(ix), ixy="0", ixz="0",
         iyy=fmt(iy), iyz="0", izz=fmt(iz),
     )
+
+
+def box_inertia(mass: float, lx: float, ly: float, lz: float) -> tuple[float, float, float]:
+    """Solid cuboid about its centre: I = m/12 * (sum of the two other sides squared)."""
+    return (
+        mass / 12.0 * (ly * ly + lz * lz),
+        mass / 12.0 * (lx * lx + lz * lz),
+        mass / 12.0 * (lx * lx + ly * ly),
+    )
+
+
+def wheel_inertia(mass: float, radius: float, width: float) -> tuple[float, float, float]:
+    """Solid cylinder whose symmetry (spin) axis is the link Y axis."""
+    spin = 0.5 * mass * radius * radius
+    transverse = mass / 12.0 * (3.0 * radius * radius + width * width)
+    return (transverse, spin, transverse)
 
 
 def cylinder_geom(parent: ET.Element, radius: float, length: float):
@@ -111,7 +135,17 @@ def generate(
     ET.SubElement(cc, "origin", xyz=f"0 0 {fmt(wheel_r + chassis_h / 2)}", rpy="0 0 0")
     cg2 = ET.SubElement(cc, "geometry")
     ET.SubElement(cg2, "box", size=f"{fmt(chassis_l)} {fmt(chassis_w)} {fmt(chassis_h)}")
-    inertial_mass_xml(base, mass=50.0, ix=3.0, iy=3.0, iz=4.5)  # [EST] box inertia for 50kg AMR
+    # [EST] masses until the mechanical design exists; override per robot with the
+    # chassis module parameters ``chassis_mass`` / ``wheel_mass`` (kg). Inertia is
+    # derived from the geometry above, with the centre of mass at the chassis
+    # box centre (the URDF used to place it at the base_link origin).
+    chassis_mass = float(p.get("chassis_mass", 50.0))
+    wheel_mass = float(p.get("wheel_mass", 2.5))
+    ix, iy, iz = box_inertia(chassis_mass, chassis_l, chassis_w, chassis_h)
+    inertial_mass_xml(
+        base, mass=chassis_mass, ix=ix, iy=iy, iz=iz,
+        com_xyz=(0.0, 0.0, wheel_r + chassis_h / 2.0),
+    )
 
     # wheel links + continuous joints
     for suffix, (sx, sy) in WHEEL_POSITIONS.items():
@@ -119,7 +153,8 @@ def generate(
         w_joint = link_name(f"wheel_{suffix}_joint")
         link = ET.SubElement(robot, "link", name=w_link)
         cylinder_geom(link, wheel_r, wheel_w)
-        inertial_mass_xml(link, mass=2.5, ix=0.005, iy=0.009, iz=0.005)  # [EST] wheel inertia
+        wx, wy, wz = wheel_inertia(wheel_mass, wheel_r, wheel_w)
+        inertial_mass_xml(link, mass=wheel_mass, ix=wx, iy=wy, iz=wz)
         joint = ET.SubElement(robot, "joint", name=w_joint, type="continuous")
         ET.SubElement(joint, "parent", link=link_name("base_link"))
         ET.SubElement(joint, "child", link=w_link)
