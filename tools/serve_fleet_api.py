@@ -102,6 +102,12 @@ def main(argv: list[str] | None = None) -> int:
         help="append a JSON line per request to this file",
     )
     parser.add_argument(
+        "--server-clock-only",
+        action="store_true",
+        help="reject client-supplied 'time' fields; use the service clock "
+        "(recommended whenever clients are not fully trusted)",
+    )
+    parser.add_argument(
         "--self-check",
         action="store_true",
         help="serve briefly, request /health over loopback, then exit",
@@ -133,7 +139,10 @@ def main(argv: list[str] | None = None) -> int:
     else:
         coordinator = FleetCoordinator(facility, build_fleet())
     service = OrderService(
-        facility, coordinator, state_path=str(args.state_file) if args.state_file else None
+        facility,
+        coordinator,
+        state_path=str(args.state_file) if args.state_file else None,
+        allow_client_time=not args.server_clock_only,
     )
 
     try:

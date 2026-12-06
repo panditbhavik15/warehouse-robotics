@@ -471,6 +471,41 @@ class ApiAuthTestCase(unittest.TestCase):
             payload = exc.read()
             return exc.code, json.loads(payload) if payload.strip() else {}
 
+    def test_non_finite_time_is_rejected(self) -> None:
+        import http.client
+
+        host, port = self.server.server_address[:2]
+        for literal in ("NaN", "Infinity", "-Infinity"):
+            body = (
+                '{"task_type":"move","pickup_node":"pick_1",'
+                '"dropoff_node":"drop_1","required_capabilities":'
+                f'["navigation.autonomous"],"time":{literal}}}'
+            )
+            conn = http.client.HTTPConnection(host, port, timeout=5)
+            conn.request(
+                "POST", f"{API_PREFIX}/orders", body,
+                {
+                    "Authorization": f"Bearer {self.TOKEN}",
+                    "Idempotency-Key": f"nan-{literal}",
+                    "Content-Type": "application/json",
+                },
+            )
+            response = conn.getresponse()
+            self.assertEqual(response.status, 400, literal)
+            response.read()
+            conn.close()
+        status, payload = self.request("GET", "/orders", token=self.TOKEN)
+        self.assertEqual(payload["count"], 0)
+
+    def test_server_clock_only_rejects_client_time(self) -> None:
+        self.service.allow_client_time = False
+        status, _ = self.request(
+            "POST", "/dispatch", {"time": 5.0}, token=self.TOKEN
+        )
+        self.assertEqual(status, 400)
+        status, _ = self.request("POST", "/dispatch", {}, token=self.TOKEN)
+        self.assertEqual(status, 200)
+
     def test_health_is_open_without_token(self) -> None:
         status, _ = self.request("GET", "/health")
         self.assertEqual(status, 200)
