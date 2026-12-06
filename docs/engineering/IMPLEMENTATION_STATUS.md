@@ -10,9 +10,9 @@ The current evidence is still software and simulation evidence. **No physical ro
 
 ## Verification evidence
 
-The latest verified default-branch commit at the time of this update is `bdee79b21bb6c194bcd6b40290b4de6fbb087d98`.
+The latest verified default-branch commit at the time of this update is `789efb46162b9b2483a23694bd2b74824432f343` (after the QA-audit fix series, 6 December 2026).
 
-GitHub Actions run [47046295023](https://github.com/valtoryn/warehouse-robotics/actions/runs/47046295023), triggered by a push on 3 December 2026, completed successfully:
+GitHub Actions run [47658778059](https://github.com/valtoryn/warehouse-robotics/actions/runs/47658778059), triggered by a push to the default branch, completed successfully (all three jobs below). The workflow now also runs a pyflakes lint step and uses cancel-in-progress concurrency, so only the last push of a burst of merges gets a completed run.
 
 | CI job | What it covers | Result |
 |---|---|---|
@@ -54,7 +54,7 @@ The following GitHub issues track the principal physical-validation blockers:
 
 | Issue | Scope |
 |---|---|
-| [#18](https://github.com/valtoryn/warehouse-robotics/issues/18) | Physical CAN bench validation and completion of the drive-daemon/CiA 402 hardware path |
+| [#18](https://github.com/valtoryn/warehouse-robotics/issues/18) | Physical CAN bench validation of the drive-daemon/CiA 402 hardware path (software and harness exist; reopened because no physical run is recorded) |
 | [#19](https://github.com/valtoryn/warehouse-robotics/issues/19) | IMU driver integration and Allan-variance measurement on a real sensor |
 | [#20](https://github.com/valtoryn/warehouse-robotics/issues/20) | Physical safety-domain channel and MCU-link decision |
 | [#21](https://github.com/valtoryn/warehouse-robotics/issues/21) | Physical E3 vehicle validation with ground truth, payload series and floor types |
