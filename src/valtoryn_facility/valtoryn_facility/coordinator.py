@@ -455,18 +455,28 @@ class FleetCoordinator:
         order.state = OrderState.COMPLETED
         order.completed_at = t
         order.history.append(f"t={t:.2f} completed")
-        robot_id = order.robot_id
-        if robot_id is not None:
-            self._release(robot_id)
-            robot = self.robots[robot_id]
-            robot.available = True
-            self._active.pop(robot_id, None)
-            self.routes.pop(robot_id, None)
-            self.route_edges.pop(robot_id, None)
-            self.route_index.pop(robot_id, None)
-            self._offline_completions.pop(robot_id, None)
+        self._detach_robot(order)
         self._log(t, f"{order.order_id} completed")
         return order
+
+    def _detach_robot(self, order: Order) -> None:
+        """Release the robot's route resources, but only if ``order`` owns them.
+
+        Resources are keyed by robot, not by order. An order parked in
+        NEEDS_VERIFICATION no longer owns its former robot's reservations (the
+        robot may already be executing another order), so resolving it later
+        must not release, reset or free anything that now belongs to the
+        robot's current order."""
+        robot_id = order.robot_id
+        if robot_id is None or self._active.get(robot_id) is not order:
+            return
+        self._release(robot_id)
+        self.robots[robot_id].available = True
+        self._active.pop(robot_id, None)
+        self.routes.pop(robot_id, None)
+        self.route_edges.pop(robot_id, None)
+        self.route_index.pop(robot_id, None)
+        self._offline_completions.pop(robot_id, None)
 
     def _release(self, robot_id: str) -> None:
         for node_id in [n for n, owner in self.node_owner.items() if owner == robot_id]:
@@ -489,15 +499,7 @@ class FleetCoordinator:
             order.history.append(
                 f"t={t:.2f} ambiguous pick/drop outcome; parked for verification"
             )
-            if order.robot_id is not None:
-                self._release(order.robot_id)
-                robot = self.robots[order.robot_id]
-                robot.available = True
-                self._active.pop(order.robot_id, None)
-                self.routes.pop(order.robot_id, None)
-                self.route_edges.pop(order.robot_id, None)
-                self.route_index.pop(order.robot_id, None)
-                self._offline_completions.pop(order.robot_id, None)
+            self._detach_robot(order)
             self._log(t, f"{order_id} needs verification")
             return order
         if confirmed:
@@ -509,14 +511,7 @@ class FleetCoordinator:
         order.state = OrderState.FAILED
         order.completed_at = t
         order.history.append(f"t={t:.2f} outcome reported failed")
-        if order.robot_id is not None:
-            self._release(order.robot_id)
-            self.robots[order.robot_id].available = True
-            self._active.pop(order.robot_id, None)
-            self.routes.pop(order.robot_id, None)
-            self.route_edges.pop(order.robot_id, None)
-            self.route_index.pop(order.robot_id, None)
-            self._offline_completions.pop(order.robot_id, None)
+        self._detach_robot(order)
         self._log(t, f"{order_id} failed")
         return order
 

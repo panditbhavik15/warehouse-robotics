@@ -26,6 +26,7 @@ choose to stop asking for motion.
 """
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass
 from enum import Enum
@@ -88,7 +89,14 @@ def evaluate(
     age = now - snap.stamp
     reasons: list[str] = []
 
-    if age > heartbeat_timeout or age < -heartbeat_timeout:
+    # Fail safe on malformed timing: NaN compares False with everything, so a
+    # NaN stamp/now/timeout would otherwise skip the staleness test and ALLOW.
+    # ``not (age <= t)`` is also true for NaN, so it can never fall through.
+    if (
+        not math.isfinite(age)
+        or not math.isfinite(heartbeat_timeout)
+        or not (-heartbeat_timeout <= age <= heartbeat_timeout)
+    ):
         reasons.append("heartbeat_stale")
     if snap.emergency_stop_active:
         reasons.append("emergency_stop")
