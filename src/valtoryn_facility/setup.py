@@ -11,6 +11,7 @@ setup(
         ("share/" + package_name, ["package.xml"]),
     ],
     install_requires=["setuptools"],
+    python_requires=">=3.10",
     extras_require={
         # Optional: only needed to run the VDA 5050 MQTT gateway against a
         # real broker (tests use a fake client and need nothing extra).

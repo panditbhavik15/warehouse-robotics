@@ -11,6 +11,7 @@ setup(
         ("share/" + package_name, ["package.xml"]),
     ],
     install_requires=["setuptools"],
+    python_requires=">=3.10",
     entry_points={
         "console_scripts": [
             "valtoryn-safety-monitor = valtoryn_safety.safety_monitor_node:main",
