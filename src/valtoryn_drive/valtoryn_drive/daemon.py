@@ -121,6 +121,7 @@ class DriveDaemon:
             self._joints[spec.name] = drive
             self._by_node[spec.node_id] = drive
         self._enabled = False
+        self._control_fault: str | None = None
         self._running = False
         self._control_thread: threading.Thread | None = None
         self._listener: socket.socket | None = None
@@ -153,14 +154,39 @@ class DriveDaemon:
     def _control_loop(self) -> None:
         next_tick = time.monotonic()
         while self._running:
-            for drive in self._joints.values():
-                drive.tick(self.control_period)
+            try:
+                for drive in self._joints.values():
+                    drive.tick(self.control_period)
+            except Exception as exc:  # noqa: BLE001 - latch any failure
+                self._latch_control_fault(exc)
             next_tick += self.control_period
             delay = next_tick - time.monotonic()
             if delay > 0:
                 time.sleep(delay)
             else:
                 next_tick = time.monotonic()
+
+    def _latch_control_fault(self, exc: BaseException) -> None:
+        """Fail closed after a control-loop exception.
+
+        The fault is latched (it is reported in every snapshot and refuses new
+        commands/enable until the daemon is restarted) and the drives are
+        asked to disable on a best-effort basis. The loop thread keeps running
+        so the failure is observable instead of silently ending the thread."""
+        first = self._control_fault is None
+        self._control_fault = f"{type(exc).__name__}: {exc}"
+        self._enabled = False
+        if not first:
+            return
+        for drive in self._joints.values():
+            try:
+                if isinstance(drive, PhysicalCiA402Drive):
+                    drive.disable()
+                else:
+                    drive.set_target_velocity(0.0)
+                    self._send_rpdo(drive, co.CW_QUICK_STOP, 0)
+            except Exception:  # noqa: BLE001 - best effort while already faulted
+                pass
 
     # -- CiA 402 sequencing ------------------------------------------------------
     def _enable_all(self) -> None:
@@ -170,6 +196,8 @@ class DriveDaemon:
         (CiA 402 requires it); on the virtual bus the simulated slaves accept
         the sequence immediately.
         """
+        if self._control_fault is not None:
+            raise ValueError(f"control loop fault latched: {self._control_fault}")
         self.bus.send(CanFrame(co.NMT_COB_ID, bytes([co.NMT_START, 0x00])))
         if self._master:
             results = [
@@ -217,6 +245,8 @@ class DriveDaemon:
         """Validate the whole batch before applying any joint targets."""
         if not isinstance(commands, dict):
             raise ValueError("'commands' must be a JSON object")
+        if self._control_fault is not None:
+            raise ValueError(f"control loop fault latched: {self._control_fault}")
 
         prepared: list[tuple[str, float, VirtualCiA402Drive]] = []
         with self._lock:
@@ -267,6 +297,7 @@ class DriveDaemon:
             "type": "state",
             "t": time.monotonic() - self._start_monotonic,
             "enabled": self._enabled,
+            "control_fault": self._control_fault,
             "master": self._master,
             "drives": drives,
         }
