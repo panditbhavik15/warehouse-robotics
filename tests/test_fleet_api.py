@@ -504,6 +504,8 @@ class ApiAuthTestCase(unittest.TestCase):
         )
         self.assertEqual(status, 400)
         status, _ = self.request("POST", "/dispatch", {}, token=self.TOKEN)
+        self.assertEqual(status, 200)
+
     def test_non_ascii_authorization_header_is_401_not_a_crash(self) -> None:
         import socket
 
