@@ -330,6 +330,8 @@ class ApiTestCase(unittest.TestCase):
         self.assertTrue(payload["robot"]["offline"])
         self.assertTrue(payload["order"]["comms_lost"])
 
+        for node_id in self.coordinator.routes[robot_id][1:]:
+            self.coordinator.advance_to(robot_id, node_id)
         status, payload = self.request("POST", f"/robots/{robot_id}/completed", {})
         self.assertEqual(status, 202)
         self.assertEqual(payload["state"], "AWAITING_RECONCILIATION")

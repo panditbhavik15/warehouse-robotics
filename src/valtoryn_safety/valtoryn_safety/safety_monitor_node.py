@@ -23,6 +23,7 @@ def main() -> int:
         import rclpy
         from rclpy.node import Node
         from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
+        from rclpy.time import Time
         from std_msgs.msg import Bool
 
         from valtoryn_interfaces.msg import SafetyStatus
@@ -30,6 +31,7 @@ def main() -> int:
             SafetySnapshot,
             Verdict,
             evaluate,
+            stamp_from_message_age,
         )
     except ImportError as exc:  # pragma: no cover - ROS not installed here
         raise SystemExit(
@@ -43,10 +45,14 @@ def main() -> int:
             self._snap: SafetySnapshot | None = None
             self._last_seen = 0.0
             self._timeout = 0.5
-            # safety state is safety-relevant: reliable + transient local
+            # Safety state is safety-relevant: RELIABLE, but VOLATILE on purpose.
+            # TRANSIENT_LOCAL would hand a (re)started monitor the last
+            # latched status of a possibly dead safety domain; liveness needs
+            # a fresh publish, not a replay. (A TRANSIENT_LOCAL publisher is
+            # still compatible with this VOLATILE subscriber.)
             qos = QoSProfile(
                 reliability=ReliabilityPolicy.RELIABLE,
-                durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                durability=DurabilityPolicy.VOLATILE,
                 depth=1,
             )
             self.create_subscription(
@@ -56,7 +62,13 @@ def main() -> int:
             self.create_timer(0.05, self._tick)
 
         def _on_status(self, msg: SafetyStatus) -> None:
-            stamp = time.monotonic()
+            receipt = time.monotonic()
+            if msg.stamp.sec == 0 and msg.stamp.nanosec == 0:
+                age = float("nan")  # unset stamp: cannot prove freshness
+            else:
+                age = (self.get_clock().now() - Time.from_msg(msg.stamp)).nanoseconds * 1e-9
+            # Freshness comes from when the status was produced, not received.
+            stamp = stamp_from_message_age(receipt, age)
             self._snap = SafetySnapshot(
                 stamp=stamp,
                 safety_domain_alive=msg.safety_domain_alive,
@@ -66,7 +78,7 @@ def main() -> int:
                 safety_state_id=msg.safety_state_id,
                 battery_soc=msg.battery_soc,
             )
-            self._last_seen = stamp
+            self._last_seen = receipt
 
         def _tick(self) -> None:
             # If no message has ever arrived, _snap stays None -> DENY.
