@@ -7,6 +7,7 @@ local test of the callbacks, **not** a Gazebo/Nav2 run (QA audit #101, #117).
 """
 from __future__ import annotations
 
+import json
 import sys
 import types
 import unittest
@@ -259,6 +260,31 @@ class BridgeGoalCallbackTests(unittest.TestCase):
                 handle.result_future.complete()
         self.assertEqual(order.state, OrderState.FAILED)
         self.assertFalse(tracker.busy)
+
+
+class VehicleStateTests(unittest.TestCase):
+    """Issue #109: reported state matches the execution model."""
+
+    def published_docs(self, b, rid, n=1):
+        sent = []
+        b._state_pubs = {r: mock.MagicMock() for r in b.coordinator.robots}
+        b._odom_pose = {}
+        b._state_out = None
+        b._state_headers = {}
+        with mock.patch.object(bridge, "String", side_effect=lambda data: sent.append(json.loads(data))):
+            for _ in range(n):
+                b._publish_states_inner()
+        return [d for d in sent if d["serialNumber"] == rid]
+
+    def test_whole_active_route_is_reported_released_and_header_increments(self):
+        b = make_bridge()
+        order, rid = start_order(b)
+        docs = self.published_docs(b, rid, n=3)
+        self.assertEqual([d["headerId"] for d in docs], [0, 1, 2])
+        nodes = docs[0]["nodeStates"]
+        self.assertGreater(len(nodes), 2)
+        self.assertTrue(all(n["released"] for n in nodes))
+        self.assertTrue(all(e["released"] for e in docs[0]["edgeStates"]))
 
 
 if __name__ == "__main__":

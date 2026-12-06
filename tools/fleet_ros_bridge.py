@@ -166,6 +166,7 @@ class FleetBridge(Node):
         self._t0 = time.monotonic()
         self._last_tick = self._t0
         self._stalls = StallDetector()
+        self._state_headers: dict[str, int] = {}
 
         latched = QoSProfile(
             depth=1,
@@ -294,6 +295,12 @@ class FleetBridge(Node):
         )
         self._odom_pose[robot_id] = (p.x, p.y, yaw)
 
+    def _next_state_header(self, robot_id: str) -> int:
+        """headerId increases by one per vehicleState message per robot."""
+        value = self._state_headers.get(robot_id, 0)
+        self._state_headers[robot_id] = value + 1
+        return value
+
     def _publish_states(self) -> None:
         """Emit a VDA 5050 v3 vehicleState JSON per robot (master-facing)."""
         try:
@@ -312,13 +319,16 @@ class FleetBridge(Node):
                 route_edges = order.route_edges
                 idx = self.coordinator.route_index.get(robot_id, 0)
                 order_id = order.order_id
-                released = idx + 2  # base = nodes already released to the robot
+                # The coordinator reserves the WHOLE route atomically and releases
+                # it to the robot at assignment (store-and-forward), so every
+                # node of the active route is released in the reported state.
+                released = len(route_nodes)
             elif charge is not None:
                 route_nodes = charge.node_ids
                 route_edges = self.coordinator.route_edges.get(robot_id, ())
                 idx = self.coordinator.route_index.get(robot_id, 0)
                 order_id = ""
-                released = idx + 2
+                released = len(route_nodes)
             else:
                 route_nodes = ()
                 route_edges = ()
@@ -345,7 +355,7 @@ class FleetBridge(Node):
                 battery=robot.battery,
                 driving=state["tracker"].busy,
                 charging=charge is not None and charge.docked,
-                header_id=0,
+                header_id=self._next_state_header(robot_id),
                 timestamp=datetime.now(timezone.utc).strftime(
                     "%Y-%m-%dT%H:%M:%S.%f"
                 )[:-3] + "Z",
