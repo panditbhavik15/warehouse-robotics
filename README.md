@@ -46,6 +46,7 @@ Robot geometry, drivetrain parameters, and component choices include estimates a
 | [Implementation status](docs/engineering/IMPLEMENTATION_STATUS.md) | Authoritative current implementation and evidence summary |
 | [Development roadmap](docs/engineering/DEVELOPMENT_ROADMAP.md) | Phases, dependencies, acceptance criteria, and remaining work |
 | [Validation strategy](docs/engineering/VALIDATION_STRATEGY.md) | E0–E4 engineering evidence and separate L0–L4 safety evidence |
+| [Fault-reaction matrix](docs/engineering/FAULT_REACTION_MATRIX.md) | What software does on each fault today, and the hardware reactions still undefined |
 | [Site pilot protocol](docs/engineering/SITE_PILOT.md) | Requirements and evidence gate for a future E4 site pilot |
 | [E3 threshold protocol (VS-1)](docs/engineering/E3_THRESHOLD_PROTOCOL.md) | Proposed acceptance thresholds and measurement procedure for E3 and the site pilot |
 | [System architecture](docs/architecture/SYSTEM_ARCHITECTURE.md) | Platform layers and subsystem boundaries |
