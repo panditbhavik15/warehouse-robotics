@@ -78,9 +78,18 @@ class DriveDaemon:
         bus=None,
         master: bool | None = None,
         command_timeout: float | None = 0.5,
+        allow_physical_bus: bool = False,
     ) -> None:
         self.bus = bus if bus is not None else open_bus(bus_spec, bitrate=bitrate)
         self.control_period = control_period
+        if not isinstance(self.bus, VirtualCanBus) and not allow_physical_bus:
+            # The physical master path has never run against real hardware.
+            self.bus.close()
+            raise ValueError(
+                "refusing a non-virtual CAN bus: the physical CiA 402 master is "
+                "unvalidated on hardware; pass allow_physical_bus=True "
+                "(--allow-unvalidated-physical-bus) for supervised bench use"
+            )
         # Command watchdog: if non-zero velocity targets are active and no
         # ``command`` arrives within this many seconds (the ROS client died,
         # hung, or the link stalled), targets are forced to zero. None/0

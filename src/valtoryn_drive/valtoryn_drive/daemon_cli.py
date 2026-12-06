@@ -32,7 +32,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--bus",
         default="virtual",
-        help="virtual bus spec: 'virtual[:name]' (physical SocketCAN adapter is not implemented)",
+        help="bus spec: 'virtual[:name]' (default) or 'socketcan:IFACE'; a socketcan bus "
+        "additionally needs --allow-unvalidated-physical-bus",
     )
     parser.add_argument(
         "--bitrate", type=int, default=500_000, help="reserved for a future physical CAN adapter; unused on virtual bus"
@@ -47,6 +48,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--listen", default="127.0.0.1:7700", help="TCP endpoint")
     parser.add_argument(
         "--period", type=float, default=0.01, help="control period, seconds"
+    )
+    parser.add_argument(
+        "--allow-unvalidated-physical-bus",
+        action="store_true",
+        help="permit a non-virtual bus. The physical CiA 402 master has never "
+        "been run against a real drive; use only for supervised bench bring-up "
+        "with a hardware stop in reach",
     )
     parser.add_argument(
         "--command-timeout",
@@ -74,6 +82,7 @@ def main(argv: list[str] | None = None) -> int:
         bitrate=args.bitrate,
         eds=eds,
         command_timeout=args.command_timeout,
+        allow_physical_bus=args.allow_unvalidated_physical_bus,
     )
     daemon.start_control_loop()
     host, _, port = args.listen.rpartition(":")

@@ -4,7 +4,7 @@
 
 Valtoryn Warehouse Robotics is an active research and engineering prototype. Its software is exercised by unit tests, ROS 2 integration tests, and Gazebo Harmonic simulation in CI. **No production release or physical robot deployment is supported by this repository.** See the [implementation status](docs/engineering/IMPLEMENTATION_STATUS.md) for current capabilities and explicit limitations.
 
-The project includes network-facing development services and a drive-daemon TCP endpoint. Optional security controls on the fleet HTTP API do not make the entire platform production-secure. The drive daemon currently defaults to loopback; do not expose it to an untrusted network. Its physical SocketCAN/CiA 402 drive path is not implemented.
+The project includes network-facing development services and a drive-daemon TCP endpoint. Optional security controls on the fleet HTTP API do not make the entire platform production-secure. The drive daemon currently defaults to loopback; do not expose it to an untrusted network. Its SocketCAN/CiA 402 master path is implemented in software but has never been run against a physical drive, and the daemon refuses a `socketcan:` bus unless `--allow-unvalidated-physical-bus` is passed; the TCP endpoint itself has no authentication.
 
 ## Reporting a security vulnerability
 

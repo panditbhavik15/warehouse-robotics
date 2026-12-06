@@ -20,7 +20,7 @@
 | Navigation LiDAR | `rplidar_ros` / `sllidar_ros2` candidate packages | **Jazzy availability checked** | Final sensor model and physical driver acceptance remain open |
 | Safety scanner telemetry | `sick_safetyscanners2` / `urg_node2` candidates | **Telemetry path identified** | ROS telemetry is not a protective safety function; safety outputs remain independent |
 | RGB-D cameras | `realsense2_camera`, `orbbec_camera`, `depthai-ros` candidates | **Jazzy availability checked** | No final camera selection or physical integration claim |
-| Motor drive software | `valtoryn_diff_drive`, CiA 402 codec, virtual drive and daemon client | **Software prototype** | Virtual bus tests pass. Physical SocketCAN dispatch/drive adapter is not implemented; do not use as a physical backend (issue #18). |
+| Motor drive software | `valtoryn_diff_drive`, CiA 402 codec, virtual drive and daemon client | **Software prototype** | Virtual bus tests pass. The SocketCAN transport and master-side drive adapter exist but have never run against hardware; the daemon refuses a `socketcan:` bus without `--allow-unvalidated-physical-bus`. Do not use as a physical backend until the bench run (issue #18) is recorded. |
 | IMU | MCU/serial/CAN bridge concept | **Open** | Driver integration and Allan-variance measurements tracked in issue #19 |
 | Safety domain | Independent controller/scanner/STO path | **Open physical integration** | Physical channel and MCU link tracked in issue #20 |
 
