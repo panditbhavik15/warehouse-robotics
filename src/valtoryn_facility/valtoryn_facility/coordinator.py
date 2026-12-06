@@ -39,6 +39,10 @@ from .dispatch import (
 from .facility_model import FacilityMap
 
 
+class IdempotencyConflict(ValueError):
+    """An idempotency key was reused for a different request."""
+
+
 class OrderState(str, Enum):
     PENDING = "PENDING"
     IN_PROGRESS = "IN_PROGRESS"
@@ -119,6 +123,20 @@ class Order:
         }
 
 
+def _request_differences(old: OrderRequest, new: OrderRequest) -> list[str]:
+    """Names of the fields that differ between two requests (``order_id`` excluded:
+    the API generates a fresh one for every call, so a replay legitimately differs)."""
+    fields = (
+        "task_type",
+        "required_capabilities",
+        "pickup_node",
+        "dropoff_node",
+        "require_verified",
+        "priority",
+    )
+    return [f for f in fields if getattr(old, f) != getattr(new, f)]
+
+
 class FleetCoordinator:
     """Reservation/queue baseline over one facility model and a robot set."""
 
@@ -162,6 +180,13 @@ class FleetCoordinator:
     def submit(self, request: OrderRequest, t: float = 0.0) -> Order:
         existing = self._by_key.get(request.idempotency_key)
         if existing is not None:
+            changed = _request_differences(existing.request, request)
+            if changed:
+                raise IdempotencyConflict(
+                    f"idempotency key {request.idempotency_key!r} was already used "
+                    f"for order {existing.order_id!r} with a different request "
+                    f"({', '.join(changed)})"
+                )
             self._log(t, f"idempotent replay for key {request.idempotency_key!r}")
             return existing
         if request.order_id in self._by_id:

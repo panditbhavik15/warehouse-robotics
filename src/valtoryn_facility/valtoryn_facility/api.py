@@ -64,7 +64,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
-from .coordinator import FleetCoordinator, Order, OrderState
+from .coordinator import FleetCoordinator, IdempotencyConflict, Order, OrderState
 from .dispatch import OrderRequest, RobotState
 from .facility_model import FacilityMap
 from .state_io import save_state
@@ -345,8 +345,18 @@ class OrderService:
                 require_verified=require_verified,
                 priority=priority,
             )
+            existing_id = self._keys.get(key)
+            if order_id and existing_id is not None and existing_id != order_id:
+                raise ApiError(
+                    409,
+                    "IDEMPOTENCY_KEY_REUSED",
+                    f"idempotency key {key!r} belongs to order {existing_id!r}, "
+                    f"not {order_id!r}",
+                )
             try:
                 order = self.coordinator.submit(request, self._time(body))
+            except IdempotencyConflict as exc:
+                raise ApiError(409, "IDEMPOTENCY_KEY_REUSED", str(exc)) from exc
             except ValueError as exc:
                 raise ApiError(409, "ORDER_CONFLICT", str(exc)) from exc
             if created:
