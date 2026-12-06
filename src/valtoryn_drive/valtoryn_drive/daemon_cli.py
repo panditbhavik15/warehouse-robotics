@@ -45,7 +45,17 @@ def main(argv: list[str] | None = None) -> int:
         metavar="NAME:NODE_ID[:MAX_VEL]",
         help="actuated joint = CAN node; repeatable",
     )
-    parser.add_argument("--listen", default="127.0.0.1:7700", help="TCP endpoint")
+    parser.add_argument(
+        "--listen",
+        default="127.0.0.1:7700",
+        help="TCP endpoint (loopback by default; the endpoint has no authentication)",
+    )
+    parser.add_argument(
+        "--allow-remote",
+        action="store_true",
+        help="permit --listen on a non-loopback address (unauthenticated endpoint: "
+        "isolated network only)",
+    )
     parser.add_argument(
         "--period", type=float, default=0.01, help="control period, seconds"
     )
@@ -88,7 +98,7 @@ def main(argv: list[str] | None = None) -> int:
     host, _, port = args.listen.rpartition(":")
     host = host or "127.0.0.1"
     try:
-        daemon.serve_forever(host, int(port))
+        daemon.serve_forever(host, int(port), allow_remote=args.allow_remote)
     except KeyboardInterrupt:
         pass
     finally:

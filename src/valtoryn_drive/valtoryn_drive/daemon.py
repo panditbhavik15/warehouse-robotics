@@ -38,6 +38,7 @@ Every reply except heartbeat is::
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import math
 import socket
@@ -65,8 +66,27 @@ class JointSpec:
     velocity_noise: float = 0.0
 
 
+def _is_loopback(host: str) -> bool:
+    if host in ("localhost", ""):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 class DriveDaemon:
-    """Owns the bus, drives the joint nodes, serves the TCP endpoint."""
+    """Owns the bus, drives the joint nodes, serves the TCP endpoint.
+
+    The endpoint is **unauthenticated**: anyone who can connect can enable the
+    drives and command velocities. It therefore binds to loopback unless
+    ``allow_remote`` is passed explicitly, and bounds what a client can cost
+    (line length, concurrent clients, idle time)."""
+
+    # Limits on a single client; override on the instance before serving.
+    max_line_bytes = 64 * 1024
+    max_clients = 8
+    client_idle_timeout = 30.0
 
     def __init__(
         self,
@@ -150,6 +170,7 @@ class DriveDaemon:
         self._sequence_lock = threading.Lock()
         self._sequencing = False
         self._start_monotonic = time.monotonic()
+        self._clients_lock = threading.Lock()
 
     # -- lifecycle ------------------------------------------------------------
     def start_control_loop(self) -> None:
@@ -166,7 +187,9 @@ class DriveDaemon:
         self._running = False
         if self._control_thread is not None:
             self._control_thread.join(timeout=2.0)
-        for sock in list(self._clients):
+        with self._clients_lock:
+            sockets = list(self._clients)
+        for sock in sockets:
             self._close_client(sock)
         if self._listener is not None:
             self._listener.close()
@@ -370,8 +393,16 @@ class DriveDaemon:
         }
 
     # -- TCP endpoint ---------------------------------------------------------------
-    def serve_forever(self, host: str = "127.0.0.1", port: int = 7700) -> None:
+    def serve_forever(
+        self, host: str = "127.0.0.1", port: int = 7700, allow_remote: bool = False
+    ) -> None:
         """Blocking TCP server; run in a thread for tests."""
+        if not allow_remote and not _is_loopback(host):
+            raise ValueError(
+                f"refusing to listen on non-loopback address {host!r}: the "
+                "endpoint is unauthenticated (pass allow_remote=True / "
+                "--allow-remote only on an isolated network)"
+            )
         self._listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self._listener.bind((host, port))
@@ -384,12 +415,24 @@ class DriveDaemon:
                 continue
             except OSError:
                 break
+            with self._clients_lock:
+                too_many = len(self._clients) >= self.max_clients
+                if not too_many:
+                    self._clients.append(conn)
+            if too_many:
+                try:
+                    conn.sendall(b'{"type": "error", "error": "too many clients"}\n')
+                except OSError:
+                    pass
+                conn.close()
+                continue
             threading.Thread(
                 target=self._serve_client, args=(conn,), daemon=True
             ).start()
 
     def _serve_client(self, conn: socket.socket) -> None:
-        self._clients.append(conn)
+        # ``conn`` was registered in ``_clients`` by the accept loop.
+        conn.settimeout(self.client_idle_timeout)
         buf = b""
         try:
             while True:
@@ -399,12 +442,19 @@ class DriveDaemon:
                 buf += chunk
                 while b"\n" in buf:
                     line, buf = buf.split(b"\n", 1)
+                    if len(line) > self.max_line_bytes:
+                        conn.sendall(b'{"type": "error", "error": "line too long"}\n')
+                        return
                     if not line.strip():
                         continue
                     reply = self._handle(line)
                     if reply is not None:
                         conn.sendall(json.dumps(reply).encode() + b"\n")
-        except (OSError, json.JSONDecodeError):
+                if len(buf) > self.max_line_bytes:
+                    # no newline within the limit: unbounded memory otherwise
+                    conn.sendall(b'{"type": "error", "error": "line too long"}\n')
+                    return
+        except (OSError, json.JSONDecodeError):  # includes idle timeout
             pass
         finally:
             self._close_client(conn)
@@ -414,11 +464,9 @@ class DriveDaemon:
             conn.close()
         except OSError:
             pass
-        if conn in self._clients:
-            self._clients.remove(conn)
-            # No stop-on-disconnect: some clients (tools, tests) open one
-            # connection per request. A vanished controller is caught by the
-            # command watchdog instead.
+        with self._clients_lock:
+            if conn in self._clients:
+                self._clients.remove(conn)
 
     def _handle(self, line: bytes) -> dict | None:
         try:
