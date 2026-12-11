@@ -60,5 +60,20 @@ ament_export_dependencies(
   rclcpp_lifecycle
 )
 
+# Unit tests (QA audit #92): the component was only built, never tested.
+# Run with: colcon test --packages-select valtoryn_diff_drive
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  find_package(Threads REQUIRED)
+
+  # Protocol contract for the drive-daemon TCP client (no ROS node needed).
+  ament_add_gtest(test_drive_daemon_client test/test_drive_daemon_client.cpp)
+  target_link_libraries(test_drive_daemon_client ${PROJECT_NAME} Threads::Threads)
+
+  # Config validation and the mock backend of the ros2_control component.
+  ament_add_gtest(test_diff_drive_hardware test/test_diff_drive_hardware.cpp)
+  target_link_libraries(test_diff_drive_hardware ${PROJECT_NAME})
+endif()
+
 ament_package()
 

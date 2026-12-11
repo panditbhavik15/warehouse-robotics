@@ -105,8 +105,10 @@ jobs:
           apt-get install -y --no-install-recommends \
             python3-pip \
             python3-colcon-common-extensions \
+            python3-pytest \
             python3-yaml \
             python3-jsonschema \
+            ros-jazzy-ament-cmake-gtest \
             ros-jazzy-ros2-control \
             ros-jazzy-ros2-controllers \
             ros-jazzy-behaviortree-cpp \
@@ -116,6 +118,26 @@ jobs:
         run: |
           . /opt/ros/jazzy/setup.sh
           python3 tools/run_spike.py
+
+      # QA audit #92: the ros2_control hardware plugin and the safety monitor
+      # were built but never tested. gtest targets + the safety adapter tests
+      # now run here, and a failing test fails the job.
+      #
+      # tools/run_spike.py builds a fixed package list that does not include
+      # valtoryn_safety, so build the packages under test here before testing
+      # (colcon test needs each package's install prefix, not just its sources).
+      - name: Build the packages under test
+        run: |
+          . /opt/ros/jazzy/setup.sh
+          colcon build --packages-select valtoryn_diff_drive valtoryn_safety \
+            --event-handlers console_direct+
+
+      - name: Run package unit tests with colcon test
+        run: |
+          . /opt/ros/jazzy/setup.sh
+          colcon test --packages-select valtoryn_diff_drive valtoryn_safety \
+            --event-handlers console_direct+ --return-code-on-test-failure
+          colcon test-result --verbose
 
   gazebo-harmonic-nav2-simulation:
     needs: [ros-jazzy-build-and-test]
