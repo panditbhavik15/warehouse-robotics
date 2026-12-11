@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT / "src" / "valtoryn_drive"))
 from valtoryn_drive import canopen as co  # noqa: E402
 from valtoryn_drive.canopen import CanFrame, CiA402State  # noqa: E402
 from valtoryn_drive.daemon import DriveDaemon, JointSpec  # noqa: E402
-from valtoryn_drive.virtual_bus import VirtualCanBus, open_bus  # noqa: E402
+from valtoryn_drive.virtual_bus import VirtualCanBus  # noqa: E402
 from valtoryn_drive.virtual_drive import (  # noqa: E402
     DriveConfig,
     VirtualCiA402Drive,
@@ -233,6 +233,7 @@ class DaemonTests(unittest.TestCase):
                 JointSpec(name="wheel_right", node_id=3, max_velocity=5.0),
             ],
             control_period=0.005,
+            command_timeout=None,  # these tests issue one command then wait
         )
         cls.daemon.start_control_loop()
         import threading

@@ -32,7 +32,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--bus",
         default="virtual",
-        help="virtual bus spec: 'virtual[:name]' (physical SocketCAN adapter is not implemented)",
+        help="bus spec: 'virtual[:name]' (default) or 'socketcan:IFACE'; a socketcan bus "
+        "additionally needs --allow-unvalidated-physical-bus",
     )
     parser.add_argument(
         "--bitrate", type=int, default=500_000, help="reserved for a future physical CAN adapter; unused on virtual bus"
@@ -44,9 +45,39 @@ def main(argv: list[str] | None = None) -> int:
         metavar="NAME:NODE_ID[:MAX_VEL]",
         help="actuated joint = CAN node; repeatable",
     )
-    parser.add_argument("--listen", default="127.0.0.1:7700", help="TCP endpoint")
+    parser.add_argument(
+        "--listen",
+        default="127.0.0.1:7700",
+        help="TCP endpoint (loopback by default; the endpoint has no authentication)",
+    )
+    parser.add_argument(
+        "--allow-remote",
+        action="store_true",
+        help="permit --listen on a non-loopback address (unauthenticated endpoint: "
+        "isolated network only)",
+    )
     parser.add_argument(
         "--period", type=float, default=0.01, help="control period, seconds"
+    )
+    parser.add_argument(
+        "--allow-unvalidated-physical-bus",
+        action="store_true",
+        help="permit a non-virtual bus. The physical CiA 402 master has never "
+        "been run against a real drive; use only for supervised bench bring-up "
+        "with a hardware stop in reach",
+    )
+    parser.add_argument(
+        "--allow-placeholder-eds",
+        action="store_true",
+        help="permit a physical bus with placeholder (model 'unconfigured') drive "
+        "EDS mappings; unsafe for driving a real drive",
+    )
+    parser.add_argument(
+        "--command-timeout",
+        type=float,
+        default=0.5,
+        help="seconds without a 'command' before non-zero velocity targets are "
+        "forced to zero (0 disables; bench use only)",
     )
     parser.add_argument(
         "--eds",
@@ -66,12 +97,15 @@ def main(argv: list[str] | None = None) -> int:
         control_period=args.period,
         bitrate=args.bitrate,
         eds=eds,
+        command_timeout=args.command_timeout,
+        allow_physical_bus=args.allow_unvalidated_physical_bus,
+        allow_placeholder_eds=args.allow_placeholder_eds,
     )
     daemon.start_control_loop()
     host, _, port = args.listen.rpartition(":")
     host = host or "127.0.0.1"
     try:
-        daemon.serve_forever(host, int(port))
+        daemon.serve_forever(host, int(port), allow_remote=args.allow_remote)
     except KeyboardInterrupt:
         pass
     finally:

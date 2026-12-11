@@ -6,13 +6,13 @@
 
 Valtoryn Warehouse Robotics is an active robotics software and simulation project. It is substantially beyond a documentation-only prototype: the repository contains ROS 2 packages, configuration and URDF generation, a Gazebo Harmonic warehouse simulation, Nav2 autonomy, a two-robot Gazebo fleet bridge, a Python fleet coordinator, an HTTP order API, a VDA 5050 v3 MQTT gateway, drive-daemon software, and unit/integration test tooling.
 
-The current evidence is still software and simulation evidence. **No physical robot has been validated, no safety function is certified, and the repository is not ready for production warehouse operation.** In particular, the physical SocketCAN/CiA 402 drive path is not implemented end-to-end; the drive daemon must be used only with its virtual bus.
+The current evidence is still software and simulation evidence. **No physical robot has been validated, no safety function is certified, and the repository is not ready for production warehouse operation.** In particular, the SocketCAN/CiA 402 drive path exists in software (master, transport, bench harness) but has only been exercised on the virtual bus and never against a physical drive; the drive daemon must be used only with its virtual bus except for supervised bench bring-up.
 
 ## Verification evidence
 
-The latest verified default-branch commit at the time of this update is `bdee79b21bb6c194bcd6b40290b4de6fbb087d98`.
+The latest verified default-branch commit at the time of this update is `789efb46162b9b2483a23694bd2b74824432f343` (after the QA-audit fix series, 6 December 2026).
 
-GitHub Actions run [47046295023](https://github.com/valtoryn/warehouse-robotics/actions/runs/47046295023), triggered by a push on 3 December 2026, completed successfully:
+GitHub Actions run [47658778059](https://github.com/valtoryn/warehouse-robotics/actions/runs/47658778059), triggered by a push to the default branch, completed successfully (all three jobs below). The workflow now also runs a pyflakes lint step and uses cancel-in-progress concurrency, so only the last push of a burst of merges gets a completed run.
 
 | CI job | What it covers | Result |
 |---|---|---|
@@ -32,9 +32,9 @@ This establishes that the committed software builds and the configured CI simula
 | Multi-robot simulation | Two namespaced AMRs in Gazebo, facility/fleet ROS bridge, coordinated Nav2 goals | Two-robot bring-up check passes in the current CI job. This is a simulation result, not physical fleet validation. |
 | Facility and coordination | Internal versioned facility graph, Dijkstra routing, zones, asset model, capability dispatch, reservation/queue coordinator, charging model, deterministic fleet simulator | Offline tests and software simulation pass. Whole-route reservations intentionally trade concurrency for a simple deadlock-free baseline. |
 | Order API | Standard-library HTTP API with idempotent intake, query, outcome/verification callbacks, optional bearer token, TLS, rate limiting, audit logging and optional atomic JSON state persistence | Exercised over loopback HTTP in tests and CI. It is not a production WMS service or replicated database. |
-| VDA 5050 v3 | JSON exporters/state builder and a thin pluggable MQTT gateway prototype | Unit tests use a fake MQTT client. Current MQTT topic-level ordering and `instantActions` direction do not match v3.0.0 §4.3; correct these before live-master interoperability. Full horizon execution and inbound schema enforcement also remain open. No conformance certification is claimed. |
-| Drive software | CiA 402 codec, virtual CAN bus and virtual drive model, TCP JSON-lines daemon, C++ `ros2_control` client | Virtual-drive tests and software HIL test tooling exist. The daemon currently creates virtual drives only. |
-| Physical drive backend | C++ daemon client and generated physical-backend URDF configuration exist | **Not operational on real hardware.** SocketCAN receive dispatch and a physical CiA 402 drive adapter are not implemented. The daemon explicitly rejects SocketCAN after this maintenance change. |
+| VDA 5050 v3 | JSON exporters/state builder and a thin pluggable MQTT gateway prototype | Unit tests use a fake MQTT client. The gateway plays the vehicle side: topics are `vda5050/v3/{manufacturer}/{serialNumber}/{order,instantActions,state}` as the project reads v3.0.0 §4.3 (the specification text itself was not inspected for this change), `instantActions` is subscribed to (never published) and not yet executed, and inbound orders are validated against the vendored order schema. Not yet done: full horizon execution, vehicle addressing/`orderUpdateId` (#60), `connection`/last-will/header ids (#61), and any live-master interoperability. No conformance certification is claimed. |
+| Drive software | CiA 402 codec, virtual CAN bus and virtual drive model, TCP JSON-lines daemon, C++ `ros2_control` client | Virtual-drive tests and software HIL test tooling exist. On the virtual bus the daemon hosts simulated slave drives; on any other bus it acts as the CiA 402 master of the drives (`PhysicalCiA402Drive`). The master path is tested only against virtual drives (E1). |
+| Physical drive backend | C++ daemon client and generated physical-backend URDF configuration exist | **Implemented in software; not validated on real hardware.** `SocketCanBus` (per-COB-ID subscription and receive dispatch), the master-side `PhysicalCiA402Drive` and the bench harness `tools/run_drive_bench_check.py` exist; the hardware-only receive path is not covered by tests, the EDS mapping is a placeholder (`model: unconfigured`), and no physical run has been recorded. The daemon refuses a `socketcan:` bus unless `--allow-unvalidated-physical-bus` is passed. |
 | Safety software | Pure decision gate and ROS adapter consuming a `SafetyStatus` message | Unit tests cover allow/degraded/deny logic. This is not the independent safety controller or physical safety channel. The ROS adapter currently reduces the verdict to a Boolean, so degraded-state detail is not preserved on its output. |
 | Physical validation | Hardware procurement/bench/site evidence | Not demonstrated in this repository. See open issues #18–#23. |
 
@@ -42,7 +42,7 @@ This establishes that the committed software builds and the configured CI simula
 
 The current robot configuration values include estimates and recommendations. They are not a frozen bill of materials or measured robot specification.
 
-The physical drive chain must not be treated as available: although the ROS 2 hardware plugin contains a TCP client for the daemon, the Python daemon only constructs `VirtualCiA402Drive` instances. Its SocketCAN bus class is an incomplete transport scaffold and does not implement a physical drive node. The daemon now fails closed when SocketCAN is requested.
+The physical drive chain must not be treated as available: although the ROS 2 hardware plugin contains a TCP client for the daemon, on the virtual bus the Python daemon hosts `VirtualCiA402Drive` slaves, and on a SocketCAN bus it would act as master through `PhysicalCiA402Drive`. That master path has been exercised only against virtual drives, so it is unvalidated software: the daemon refuses a `socketcan:` bus unless `--allow-unvalidated-physical-bus` is given, and even then there is no safety channel, no validated drive EDS and no hardware evidence.
 
 The safety architecture deliberately separates protective functions from ROS. The safety-gate Python logic is useful software-side groundwork, but it does not implement or replace a safety-rated controller, protective scanner wiring, STO, brakes, emergency stop, risk assessment, or conformity assessment. A Boolean ROS topic is not a safety channel.
 
@@ -54,7 +54,7 @@ The following GitHub issues track the principal physical-validation blockers:
 
 | Issue | Scope |
 |---|---|
-| [#18](https://github.com/valtoryn/warehouse-robotics/issues/18) | Physical CAN bench validation and completion of the drive-daemon/CiA 402 hardware path |
+| [#18](https://github.com/valtoryn/warehouse-robotics/issues/18) | Physical CAN bench validation of the drive-daemon/CiA 402 hardware path (software and harness exist; reopened because no physical run is recorded) |
 | [#19](https://github.com/valtoryn/warehouse-robotics/issues/19) | IMU driver integration and Allan-variance measurement on a real sensor |
 | [#20](https://github.com/valtoryn/warehouse-robotics/issues/20) | Physical safety-domain channel and MCU-link decision |
 | [#21](https://github.com/valtoryn/warehouse-robotics/issues/21) | Physical E3 vehicle validation with ground truth, payload series and floor types |
@@ -81,6 +81,7 @@ The E0–E4 engineering evidence ladder and L0–L4 safety evidence ladder are s
 - [Validation strategy](VALIDATION_STRATEGY.md)
 - [Site pilot protocol](SITE_PILOT.md)
 - [E3 threshold protocol (VS-1)](E3_THRESHOLD_PROTOCOL.md)
+- [Fault-reaction matrix](FAULT_REACTION_MATRIX.md)
 - [Hardware abstraction](../architecture/HARDWARE_ABSTRACTION.md)
 - [Facility and fleet layer](../architecture/FACILITY_AND_FLEET_LAYER.md)
 - [Work progress log](../WORK_PROGRESS.md)

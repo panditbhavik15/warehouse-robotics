@@ -144,14 +144,115 @@ class StateIoTests(unittest.TestCase):
         with self.assertRaises(StateFormatError):
             load_state(self.facility, self.state_path)
 
-    def test_legacy_file_without_checksum_loads(self):
+    def test_missing_checksum_is_refused_by_default(self):
         coordinator = self._coordinator()
         save_state(coordinator, self.state_path)
         data = json.loads(self.state_path.read_text("utf-8"))
-        data.pop("checksum", None)  # pre-checksum format still loads
+        data.pop("checksum", None)  # deleting the field must not defeat the check
         self.state_path.write_text(json.dumps(data), "utf-8")
-        restored = load_state(self.facility, self.state_path)
+        with self.assertRaises(StateFormatError):
+            load_state(self.facility, self.state_path)
+
+    def test_legacy_file_without_checksum_loads_only_with_explicit_migration(self):
+        coordinator = self._coordinator()
+        save_state(coordinator, self.state_path)
+        data = json.loads(self.state_path.read_text("utf-8"))
+        data.pop("checksum", None)
+        data.pop("checksum_alg", None)
+        self.state_path.write_text(json.dumps(data), "utf-8")
+        restored = load_state(
+            self.facility, self.state_path, allow_unchecksummed=True
+        )
         self.assertTrue(restored.orders or restored.robots)
+
+    def test_hmac_round_trip(self):
+        coordinator = self._coordinator()
+        save_state(coordinator, self.state_path, key=b"k" * 32)
+        data = json.loads(self.state_path.read_text("utf-8"))
+        self.assertEqual(data["checksum_alg"], "hmac-sha256")
+        restored = load_state(self.facility, self.state_path, key=b"k" * 32)
+        self.assertEqual(len(restored.orders), len(coordinator.orders))
+
+    def test_hmac_wrong_or_missing_key_is_refused(self):
+        save_state(self._coordinator(), self.state_path, key=b"k" * 32)
+        with self.assertRaises(StateFormatError):
+            load_state(self.facility, self.state_path, key=b"x" * 32)
+        with self.assertRaises(StateFormatError):
+            load_state(self.facility, self.state_path)
+
+    def test_hmac_edit_with_recomputed_sha256_is_refused(self):
+        """Without the key an attacker can edit the file and recompute SHA-256."""
+        import hashlib
+
+        save_state(self._coordinator(), self.state_path, key=b"k" * 32)
+        data = json.loads(self.state_path.read_text("utf-8"))
+        data["tuning"]["min_battery"] = 0.99
+        data["checksum_alg"] = "sha256"  # downgrade attempt
+        payload = {k: v for k, v in data.items() if k != "checksum"}
+        data["checksum"] = hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        self.state_path.write_text(json.dumps(data), "utf-8")
+        with self.assertRaises(StateFormatError):
+            load_state(self.facility, self.state_path, key=b"k" * 32)
+
+    def test_hmac_key_forbids_unchecksummed_migration(self):
+        save_state(self._coordinator(), self.state_path, key=b"k" * 32)
+        data = json.loads(self.state_path.read_text("utf-8"))
+        data.pop("checksum")
+        self.state_path.write_text(json.dumps(data), "utf-8")
+        with self.assertRaises(StateFormatError):
+            load_state(
+                self.facility, self.state_path, key=b"k" * 32,
+                allow_unchecksummed=True,
+            )
+
+    def test_save_fsyncs_file_and_leaves_no_temp_files(self):
+        from unittest import mock
+
+        with mock.patch("os.fsync", wraps=__import__("os").fsync) as fsync:
+            save_state(self._coordinator(), self.state_path)
+        self.assertGreaterEqual(fsync.call_count, 1)
+        leftovers = [
+            p.name for p in self.state_path.parent.iterdir()
+            if p.name.endswith(".tmp")
+        ]
+        self.assertEqual(leftovers, [])
+
+    def test_failed_write_keeps_previous_file_and_cleans_up(self):
+        from unittest import mock
+
+        save_state(self._coordinator(), self.state_path)
+        before = self.state_path.read_text("utf-8")
+        with mock.patch("os.replace", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                save_state(self._coordinator(), self.state_path)
+        self.assertEqual(self.state_path.read_text("utf-8"), before)
+        self.assertEqual(
+            [p for p in self.state_path.parent.iterdir() if p.name.endswith(".tmp")],
+            [],
+        )
+
+    def test_concurrent_writers_never_corrupt_the_file(self):
+        import threading
+
+        coordinator = self._coordinator()
+        errors = []
+
+        def writer():
+            try:
+                for _ in range(15):
+                    save_state(coordinator, self.state_path)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        threads = [threading.Thread(target=writer) for _ in range(4)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        self.assertEqual(errors, [])
+        load_state(self.facility, self.state_path)  # still valid
 
     def test_newer_version_rejected(self):
         coordinator = self._coordinator()

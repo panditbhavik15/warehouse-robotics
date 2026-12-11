@@ -119,7 +119,6 @@ def _metrics(samples: list[dict]) -> dict:
     if len(set(payloads)) >= 2 and pairs:
         xs = [p[0] for p in pairs]
         ys = [p[1] for p in pairs]
-        n = len(pairs)
         mx, my = _mean(xs), _mean(ys)
         denom = sum((x - mx) ** 2 for x in xs)
         slope = (

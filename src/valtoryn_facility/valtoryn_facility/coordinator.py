@@ -39,6 +39,10 @@ from .dispatch import (
 from .facility_model import FacilityMap
 
 
+class IdempotencyConflict(ValueError):
+    """An idempotency key was reused for a different request."""
+
+
 class OrderState(str, Enum):
     PENDING = "PENDING"
     IN_PROGRESS = "IN_PROGRESS"
@@ -71,6 +75,24 @@ class ChargeTask:
     started_at: float = 0.0
     docked: bool = False
     docked_at: float | None = None
+
+
+@dataclass
+class RobotHold:
+    """A robot whose position/payload state is unconfirmed after a failed or
+    ambiguous outcome reported mid-route.
+
+    The robot stays unavailable and keeps reserving the node it last
+    confirmed and the lane it was driving, so no other robot can be routed
+    into where it may physically be, until a positive position confirmation
+    (:meth:`FleetCoordinator.clear_hold`)."""
+
+    robot_id: str
+    reason: str
+    since: float
+    order_id: str
+    node_ids: tuple[str, ...]
+    edge_ids: tuple[str, ...]
 
 
 @dataclass
@@ -119,6 +141,21 @@ class Order:
         }
 
 
+def _request_differences(old: OrderRequest, new: OrderRequest) -> list[str]:
+    """Names of the fields that differ between two requests (``order_id`` excluded:
+    the API generates a fresh one for every call, so a replay legitimately differs)."""
+    fields = (
+        "task_type",
+        "required_capabilities",
+        "pickup_node",
+        "dropoff_node",
+        "require_verified",
+        "priority",
+        "robot_id",
+    )
+    return [f for f in fields if getattr(old, f) != getattr(new, f)]
+
+
 class FleetCoordinator:
     """Reservation/queue baseline over one facility model and a robot set."""
 
@@ -156,12 +193,20 @@ class FleetCoordinator:
         self._active: dict[str, Order] = {}
         self._offline_completions: dict[str, float] = {}
         self.charge_tasks: dict[str, ChargeTask] = {}
+        self.holds: dict[str, RobotHold] = {}
         self.events: list[str] = []
 
     # ---- intake -------------------------------------------------------
     def submit(self, request: OrderRequest, t: float = 0.0) -> Order:
         existing = self._by_key.get(request.idempotency_key)
         if existing is not None:
+            changed = _request_differences(existing.request, request)
+            if changed:
+                raise IdempotencyConflict(
+                    f"idempotency key {request.idempotency_key!r} was already used "
+                    f"for order {existing.order_id!r} with a different request "
+                    f"({', '.join(changed)})"
+                )
             self._log(t, f"idempotent replay for key {request.idempotency_key!r}")
             return existing
         if request.order_id in self._by_id:
@@ -204,7 +249,8 @@ class FleetCoordinator:
                 blocked_nodes=self.node_owner,
                 blocked_edges=self.edge_owner,
                 low_battery_retryable=self._has_chargers(),
-                recovering=self.charge_tasks.keys(),
+                recovering=set(self.charge_tasks) | set(self.holds),
+                offline=self.offline,
             )
             if isinstance(assignment, Rejection):
                 if assignment.retryable:
@@ -423,25 +469,57 @@ class FleetCoordinator:
             robot = self.robots[robot_id]
             robot.battery = min(1.0, robot.battery + self.charge_rate * dt)
             if robot.battery >= self.charge_resume:
-                self._release(robot_id)
-                robot.available = True
-                self.routes.pop(robot_id, None)
-                self.route_edges.pop(robot_id, None)
-                self.route_index.pop(robot_id, None)
-                self.charge_tasks.pop(robot_id, None)
-                self._log(
-                    t, f"{robot_id} charged to {robot.battery:.0%}; back in service"
-                )
+                self._finish_charge(robot_id, t)
+
+    def _finish_charge(self, robot_id: str, t: float) -> None:
+        robot = self.robots[robot_id]
+        self._release(robot_id)
+        robot.available = True
+        self.routes.pop(robot_id, None)
+        self.route_edges.pop(robot_id, None)
+        self.route_index.pop(robot_id, None)
+        self.charge_tasks.pop(robot_id, None)
+        self._log(t, f"{robot_id} charged to {robot.battery:.0%}; back in service")
+
+    def set_battery(self, robot_id: str, level: float, t: float = 0.0) -> None:
+        """Record a *reported* state of charge (0..1) and react to it.
+
+        This is the live-gateway counterpart of ``consume_distance``/``tick``
+        (which model battery in simulation): a docked robot that reports at or
+        above ``charge_resume`` returns to service, and an idle robot below
+        ``charge_threshold`` is sent to a charger. Raises ``ValueError`` for a
+        non-finite or out-of-range level and ``KeyError`` for an unknown robot."""
+        if not (level == level and 0.0 <= level <= 1.0):
+            raise ValueError(f"battery level must be within 0..1, got {level!r}")
+        robot = self.robots[robot_id]
+        robot.battery = float(level)
+        task = self.charge_tasks.get(robot_id)
+        if task is not None:
+            if task.docked and robot.battery >= self.charge_resume:
+                self._finish_charge(robot_id, t)
+        else:
+            self.maybe_send_to_charge(robot_id, t)
 
     def consume_distance(self, robot_id: str, distance: float) -> None:
         robot = self.robots[robot_id]
         robot.battery = max(0.0, robot.battery - distance / self.battery_range_m)
 
     def complete_route(self, robot_id: str, t: float = 0.0) -> Order | None:
-        """Finish the active order when the robot reaches its last node."""
+        """Finish the active order once the robot has reported its last node.
+
+        Raises ``ValueError`` if the final route node has not been reported."""
         order = self.active_order(robot_id)
         if order is None:
             return None
+        route = self.routes.get(robot_id, ())
+        if route and self.route_index.get(robot_id, 0) < len(route) - 1:
+            # Completing early would release every reservation under a robot
+            # that is still driving its route.
+            raise ValueError(
+                f"{robot_id!r} has not reported the final route node "
+                f"{route[-1]!r} (last reported {route[self.route_index.get(robot_id, 0)]!r}); "
+                "route cannot be completed"
+            )
         if robot_id in self.offline:
             self._offline_completions[robot_id] = t
             order.history.append(
@@ -455,18 +533,128 @@ class FleetCoordinator:
         order.state = OrderState.COMPLETED
         order.completed_at = t
         order.history.append(f"t={t:.2f} completed")
-        robot_id = order.robot_id
-        if robot_id is not None:
-            self._release(robot_id)
-            robot = self.robots[robot_id]
-            robot.available = True
-            self._active.pop(robot_id, None)
-            self.routes.pop(robot_id, None)
-            self.route_edges.pop(robot_id, None)
-            self.route_index.pop(robot_id, None)
-            self._offline_completions.pop(robot_id, None)
+        self._detach_robot(order)
         self._log(t, f"{order.order_id} completed")
         return order
+
+    def _detach_robot(self, order: Order) -> None:
+        """Release the robot's route resources, but only if ``order`` owns them.
+
+        Resources are keyed by robot, not by order. An order parked in
+        NEEDS_VERIFICATION no longer owns its former robot's reservations (the
+        robot may already be executing another order), so resolving it later
+        must not release, reset or free anything that now belongs to the
+        robot's current order."""
+        robot_id = order.robot_id
+        if robot_id is None or self._active.get(robot_id) is not order:
+            return
+        self._release(robot_id)
+        self.robots[robot_id].available = True
+        self._active.pop(robot_id, None)
+        self.routes.pop(robot_id, None)
+        self.route_edges.pop(robot_id, None)
+        self.route_index.pop(robot_id, None)
+        self._offline_completions.pop(robot_id, None)
+
+    def _hold_or_release(self, order: Order, reason: str, t: float) -> None:
+        """Free the robot if its position is known, otherwise hold it in place.
+
+        If the robot already reported the final route node its position is
+        known and everything is released as before. Mid-route it may be
+        stopped anywhere on its current lane, so the last confirmed node, the
+        lane it was driving and the node ahead stay reserved and the robot
+        stays unavailable until :meth:`clear_hold`."""
+        robot_id = order.robot_id
+        if robot_id is None or self._active.get(robot_id) is not order:
+            return
+        route = self.routes.get(robot_id, ())
+        index = self.route_index.get(robot_id, 0)
+        if not route or index >= len(route) - 1:
+            self._detach_robot(order)
+            return
+        edges = self.route_edges.get(robot_id, ())
+        keep_nodes = tuple(route[index : index + 2])
+        keep_edges = tuple(edges[index : index + 1])
+        self._release(robot_id)
+        for node_id in keep_nodes:
+            self.node_owner[node_id] = robot_id
+        for edge_id in keep_edges:
+            self.edge_owner[edge_id] = robot_id
+        self.robots[robot_id].available = False
+        self._active.pop(robot_id, None)
+        self.routes.pop(robot_id, None)
+        self.route_edges.pop(robot_id, None)
+        self.route_index.pop(robot_id, None)
+        self._offline_completions.pop(robot_id, None)
+        self.holds[robot_id] = RobotHold(
+            robot_id, reason, t, order.order_id, keep_nodes, keep_edges
+        )
+        order.history.append(
+            f"t={t:.2f} {robot_id} held at {route[index]!r} ({reason}); "
+            "lane stays reserved until its position is confirmed"
+        )
+        self._log(t, f"{robot_id} held at {route[index]} ({reason})")
+
+    def abort_charge(self, robot_id: str, t: float = 0.0, reason: str = "charge route failed") -> bool:
+        """Give up a charge task whose route could not be driven.
+
+        Like a failed outcome mid-route, the robot's position is unconfirmed,
+        so it is held (last node, lane, node ahead stay reserved) rather than
+        released. A robot that already reached its charger (route finished)
+        is simply returned to service. Returns False if no charge task exists."""
+        task = self.charge_tasks.get(robot_id)
+        if task is None:
+            return False
+        route = self.routes.get(robot_id, ())
+        index = self.route_index.get(robot_id, 0)
+        edges = self.route_edges.get(robot_id, ())
+        del self.charge_tasks[robot_id]
+        self._release(robot_id)
+        robot = self.robots[robot_id]
+        for container in (self.routes, self.route_edges, self.route_index):
+            container.pop(robot_id, None)
+        if not route or index >= len(route) - 1:
+            robot.available = True
+            self._log(t, f"{robot_id} charge task aborted at {robot.at_node} ({reason})")
+            return True
+        keep_nodes = tuple(route[index : index + 2])
+        keep_edges = tuple(edges[index : index + 1])
+        for node_id in keep_nodes:
+            self.node_owner[node_id] = robot_id
+        for edge_id in keep_edges:
+            self.edge_owner[edge_id] = robot_id
+        robot.available = False
+        self.holds[robot_id] = RobotHold(robot_id, reason, t, "", keep_nodes, keep_edges)
+        self._log(t, f"{robot_id} held at {route[index]} ({reason})")
+        return True
+
+    def clear_hold(
+        self, robot_id: str, node_id: str, t: float = 0.0, force: bool = False
+    ) -> None:
+        """Positively confirm where a held robot is and return it to service.
+
+        ``node_id`` must be inside the area the hold still reserves (its last
+        confirmed node, the lane it was driving, the node ahead) unless
+        ``force`` is set for an operator who has verified the robot elsewhere.
+        Raises ``KeyError`` if the robot is not held and ``ValueError`` for an
+        unknown node or a position outside the held area."""
+        hold = self.holds.get(robot_id)
+        if hold is None:
+            raise KeyError(f"robot {robot_id!r} is not held")
+        if node_id not in self.facility.nodes:
+            raise ValueError(f"unknown facility node {node_id!r}")
+        if node_id not in hold.node_ids and not force:
+            raise ValueError(
+                f"{node_id!r} is outside the area held for {robot_id!r} "
+                f"({', '.join(hold.node_ids)}); confirm with force after "
+                "verifying the robot's position"
+            )
+        self._release(robot_id)
+        del self.holds[robot_id]
+        robot = self.robots[robot_id]
+        robot.at_node = node_id
+        robot.available = robot_id not in self.charge_tasks
+        self._log(t, f"{robot_id} hold cleared at {node_id}")
 
     def _release(self, robot_id: str) -> None:
         for node_id in [n for n, owner in self.node_owner.items() if owner == robot_id]:
@@ -489,15 +677,7 @@ class FleetCoordinator:
             order.history.append(
                 f"t={t:.2f} ambiguous pick/drop outcome; parked for verification"
             )
-            if order.robot_id is not None:
-                self._release(order.robot_id)
-                robot = self.robots[order.robot_id]
-                robot.available = True
-                self._active.pop(order.robot_id, None)
-                self.routes.pop(order.robot_id, None)
-                self.route_edges.pop(order.robot_id, None)
-                self.route_index.pop(order.robot_id, None)
-                self._offline_completions.pop(order.robot_id, None)
+            self._hold_or_release(order, "ambiguous pick/drop outcome", t)
             self._log(t, f"{order_id} needs verification")
             return order
         if confirmed:
@@ -509,14 +689,7 @@ class FleetCoordinator:
         order.state = OrderState.FAILED
         order.completed_at = t
         order.history.append(f"t={t:.2f} outcome reported failed")
-        if order.robot_id is not None:
-            self._release(order.robot_id)
-            self.robots[order.robot_id].available = True
-            self._active.pop(order.robot_id, None)
-            self.routes.pop(order.robot_id, None)
-            self.route_edges.pop(order.robot_id, None)
-            self.route_index.pop(order.robot_id, None)
-            self._offline_completions.pop(order.robot_id, None)
+        self._hold_or_release(order, "outcome reported failed", t)
         self._log(t, f"{order_id} failed")
         return order
 
@@ -554,8 +727,41 @@ class FleetCoordinator:
     def has_order(self, order_id: str) -> bool:
         return order_id in self._by_id
 
+    def record_event(self, t: float, message: str) -> None:
+        """Append an externally observed event (monitors, gateways) to the log."""
+        self._log(t, message)
+
+    # The event log is a diagnostic ring buffer: it is persisted and returned
+    # in every snapshot, so it must not grow without bound.
+    MAX_EVENTS = 10_000
+
     def _log(self, t: float, message: str) -> None:
         self.events.append(f"t={t:.2f} {message}")
+        excess = len(self.events) - self.MAX_EVENTS
+        if excess > 0:
+            del self.events[:excess]
+
+    def prune_terminal(self, keep: int) -> int:
+        """Drop the oldest finished orders, keeping the newest ``keep``.
+
+        Only COMPLETED/FAILED/REJECTED orders are removed (never PENDING,
+        IN_PROGRESS or NEEDS_VERIFICATION). Their idempotency keys are
+        forgotten with them, so a replay of a pruned key creates a new order:
+        choose ``keep`` larger than the WMS retry window. Returns the number
+        removed."""
+        if keep < 0:
+            raise ValueError("keep must be >= 0")
+        finished = [o for o in self.orders if o.state in TERMINAL_STATES]
+        doomed = finished[: max(0, len(finished) - keep)]
+        if not doomed:
+            return 0
+        gone = {id(o) for o in doomed}
+        self.orders = [o for o in self.orders if id(o) not in gone]
+        for order in doomed:
+            self._by_id.pop(order.order_id, None)
+            if self._by_key.get(order.idempotency_key) is order:
+                del self._by_key[order.idempotency_key]
+        return len(doomed)
 
     def pending_orders(self) -> list[Order]:
         return list(self._pending)
@@ -583,6 +789,7 @@ class FleetCoordinator:
                         if robot_id in self.charge_tasks
                         else False
                     ),
+                    "held": robot_id in self.holds,
                 }
                 for robot_id, robot in sorted(self.robots.items())
             },

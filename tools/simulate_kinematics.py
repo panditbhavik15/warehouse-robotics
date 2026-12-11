@@ -218,7 +218,7 @@ def main() -> int:
 
     # Run closed-loop mission
     final_pose, closure_err = run_mission_profile_sim(params)
-    print(f"\nCompleted 4-corner trajectory simulation:")
+    print("\nCompleted 4-corner trajectory simulation:")
     print(f"  Final pose: x={final_pose.x:.4f} m, y={final_pose.y:.4f} m, theta={final_pose.theta:.4f} rad")
     print(f"  Closed-loop kinematic error: {closure_err:.6f} m")
 

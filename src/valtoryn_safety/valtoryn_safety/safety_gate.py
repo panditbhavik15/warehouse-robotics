@@ -26,6 +26,7 @@ choose to stop asking for motion.
 """
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass
 from enum import Enum
@@ -70,6 +71,24 @@ def snapshot_from_msg(msg, stamp: float | None = None) -> SafetySnapshot:
     )
 
 
+def stamp_from_message_age(receipt: float, message_age: float) -> float:
+    """Freshness stamp for a message, from when it was *produced*.
+
+    ``receipt`` is the local monotonic time the message arrived and
+    ``message_age`` is how old its own header stamp says it already was on
+    arrival (local clock now minus ``msg.stamp``). Using receipt time alone
+    would make a stale message look fresh: a late-joining subscriber to a
+    TRANSIENT_LOCAL topic, or a queued/replayed message, is received "now"
+    even if the safety domain stopped publishing long ago.
+
+    A non-finite age (unset stamp, bad clock) returns NaN, which ``evaluate``
+    denies. A stamp in the future gives a negative age and is denied too once
+    it exceeds the heartbeat timeout."""
+    if not math.isfinite(message_age) or not math.isfinite(receipt):
+        return float("nan")
+    return receipt - message_age
+
+
 def evaluate(
     snap: SafetySnapshot | None,
     *,
@@ -88,7 +107,14 @@ def evaluate(
     age = now - snap.stamp
     reasons: list[str] = []
 
-    if age > heartbeat_timeout or age < -heartbeat_timeout:
+    # Fail safe on malformed timing: NaN compares False with everything, so a
+    # NaN stamp/now/timeout would otherwise skip the staleness test and ALLOW.
+    # ``not (age <= t)`` is also true for NaN, so it can never fall through.
+    if (
+        not math.isfinite(age)
+        or not math.isfinite(heartbeat_timeout)
+        or not (-heartbeat_timeout <= age <= heartbeat_timeout)
+    ):
         reasons.append("heartbeat_stale")
     if snap.emergency_stop_active:
         reasons.append("emergency_stop")

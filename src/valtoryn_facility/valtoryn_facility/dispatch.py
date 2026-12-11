@@ -25,6 +25,7 @@ NO_ROUTE = "NO_ROUTE"
 
 ROBOT_LOW_BATTERY = "LOW_BATTERY"
 ROBOT_UNAVAILABLE = "UNAVAILABLE"
+ROBOT_OFFLINE = "OFFLINE"
 ROBOT_MISSING_CAPABILITY = "MISSING_CAPABILITY"
 ROBOT_UNVERIFIED_CAPABILITY = "UNVERIFIED_CAPABILITY"
 
@@ -60,6 +61,9 @@ class OrderRequest:
     dropoff_node: str
     require_verified: bool = True
     priority: int = 0
+    # When set, only this robot may take the order (e.g. a VDA 5050 order
+    # addressed to one vehicle). Empty means any eligible robot.
+    robot_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -106,6 +110,7 @@ def select_robot(
     blocked_edges: Iterable[str] = (),
     low_battery_retryable: bool = False,
     recovering: Iterable[str] = (),
+    offline: Iterable[str] = (),
 ) -> Assignment | Rejection:
     """Pick the closest eligible robot, or explain why dispatch must deny.
 
@@ -138,10 +143,17 @@ def select_robot(
             order.order_id, INVALID_ORDER, f"unknown dropoff node {order.dropoff_node!r}"
         )
 
+    offline_robots = set(offline)
     reasons: list[str] = []
     retryable = False
     best: tuple[float, str, Assignment] | None = None
+    if order.robot_id and order.robot_id not in robots:
+        return Rejection(
+            order.order_id, INVALID_ORDER, f"unknown robot {order.robot_id!r}"
+        )
     for robot_id in sorted(robots):
+        if order.robot_id and robot_id != order.robot_id:
+            continue  # addressed to a different vehicle
         robot = robots[robot_id]
         # The capability gate is intrinsic to the robot and is reported before
         # transient state: a task no robot could ever perform must read as a
@@ -161,6 +173,13 @@ def select_robot(
                 break
         if capability_failure is not None:
             reasons.append(capability_failure)
+            continue
+        if robot_id in offline_robots:
+            # No new work for a robot the coordinator cannot reach: it could
+            # not be told about the route it would hold reservations for.
+            # Connectivity can return, so the denial is retryable.
+            reasons.append(f"{robot_id}: {ROBOT_OFFLINE}")
+            retryable = True
             continue
         if not robot.available:
             reasons.append(f"{robot_id}: {ROBOT_UNAVAILABLE}")

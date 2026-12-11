@@ -559,8 +559,8 @@ def emit_parameters(record: dict, out_path: Path | None = None) -> str:
                                else "UNRESOLVED")
         )
         lines.append(
-            f'    source_ref: "issue #18 bench record; configured mapping in '
-            f'config/drives/ref-amr-diff-v1.yaml"'
+            '    source_ref: "issue #18 bench record; configured mapping in '
+            'config/drives/ref-amr-diff-v1.yaml"'
         )
         lines.append(f"  - name: drive.{name}.sdo_segmented")
         lines.append("    value: %s" % ("true" if caps.get("segmented_sdo") else "false"))

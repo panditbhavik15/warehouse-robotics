@@ -2,7 +2,6 @@
 """SLAM Toolbox online asynchronous mapping launch for Valtoryn Reference AMR."""
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 from ament_index_python.packages import get_package_share_directory

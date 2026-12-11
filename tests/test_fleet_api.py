@@ -269,9 +269,16 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(payload["pending"], 1)
 
     # ---- lifecycle over HTTP -------------------------------------------
+    def _advance_all_to_route_end(self) -> None:
+        """Robots that reported their final node have a known position."""
+        for robot_id, route in list(self.coordinator.routes.items()):
+            for node_id in route[1:]:
+                self.coordinator.advance_to(robot_id, node_id)
+
     def test_ambiguous_outcome_parks_order_until_verified(self) -> None:
         self.submit()
         self.request("POST", "/dispatch", {})
+        self._advance_all_to_route_end()
         status, order = self.request(
             "POST", "/orders/move-3001/outcome", {"confirmed": None}
         )
@@ -311,6 +318,7 @@ class ApiTestCase(unittest.TestCase):
     def test_failed_outcome_marks_order_failed_and_frees_robot(self) -> None:
         self.submit()
         self.request("POST", "/dispatch", {})
+        self._advance_all_to_route_end()
         status, order = self.request(
             "POST", "/orders/move-3001/outcome", {"confirmed": False}
         )
@@ -330,6 +338,8 @@ class ApiTestCase(unittest.TestCase):
         self.assertTrue(payload["robot"]["offline"])
         self.assertTrue(payload["order"]["comms_lost"])
 
+        for node_id in self.coordinator.routes[robot_id][1:]:
+            self.coordinator.advance_to(robot_id, node_id)
         status, payload = self.request("POST", f"/robots/{robot_id}/completed", {})
         self.assertEqual(status, 202)
         self.assertEqual(payload["state"], "AWAITING_RECONCILIATION")
@@ -471,6 +481,59 @@ class ApiAuthTestCase(unittest.TestCase):
             payload = exc.read()
             return exc.code, json.loads(payload) if payload.strip() else {}
 
+    def test_non_finite_time_is_rejected(self) -> None:
+        import http.client
+
+        host, port = self.server.server_address[:2]
+        for literal in ("NaN", "Infinity", "-Infinity"):
+            body = (
+                '{"task_type":"move","pickup_node":"pick_1",'
+                '"dropoff_node":"drop_1","required_capabilities":'
+                f'["navigation.autonomous"],"time":{literal}}}'
+            )
+            conn = http.client.HTTPConnection(host, port, timeout=5)
+            conn.request(
+                "POST", f"{API_PREFIX}/orders", body,
+                {
+                    "Authorization": f"Bearer {self.TOKEN}",
+                    "Idempotency-Key": f"nan-{literal}",
+                    "Content-Type": "application/json",
+                },
+            )
+            response = conn.getresponse()
+            self.assertEqual(response.status, 400, literal)
+            response.read()
+            conn.close()
+        status, payload = self.request("GET", "/orders", token=self.TOKEN)
+        self.assertEqual(payload["count"], 0)
+
+    def test_server_clock_only_rejects_client_time(self) -> None:
+        self.service.allow_client_time = False
+        status, _ = self.request(
+            "POST", "/dispatch", {"time": 5.0}, token=self.TOKEN
+        )
+        self.assertEqual(status, 400)
+        status, _ = self.request("POST", "/dispatch", {}, token=self.TOKEN)
+        self.assertEqual(status, 200)
+
+    def test_non_ascii_authorization_header_is_401_not_a_crash(self) -> None:
+        import socket
+
+        host, port = self.server.server_address[:2]
+        raw = (
+            f"GET {API_PREFIX}/robots HTTP/1.1\r\nHost: x\r\n"
+            "Authorization: Bearer caf\u00e9\r\nConnection: close\r\n\r\n"
+        ).encode("latin-1")
+        with socket.create_connection((host, port), timeout=5) as sock:
+            sock.sendall(raw)
+            reply = b""
+            while chunk := sock.recv(4096):
+                reply += chunk
+        self.assertTrue(reply.startswith(b"HTTP/1.1 401"), reply[:80])
+        # the server is still healthy afterwards
+        status, _ = self.request("GET", "/robots", token=self.TOKEN)
+        self.assertEqual(status, 200)
+
     def test_health_is_open_without_token(self) -> None:
         status, _ = self.request("GET", "/health")
         self.assertEqual(status, 200)
@@ -594,7 +657,8 @@ class ApiAuditTestCase(unittest.TestCase):
         self.server._flush_buckets(time.monotonic() + 2.0)
         self.assertTrue(self.bucket_path.exists())
         data = json.loads(self.bucket_path.read_text("utf-8"))
-        self.assertIn("1.2.3.4", data)
+        self.assertEqual(data["version"], 2)
+        self.assertIn("1.2.3.4", data["buckets"])
 
 
 if __name__ == "__main__":

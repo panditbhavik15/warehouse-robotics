@@ -61,7 +61,6 @@ def launch_setup(context, *args, **kwargs):
     z_pose = LaunchConfiguration("z_pose").perform(context)
     yaw = LaunchConfiguration("yaw").perform(context)
     world_path = LaunchConfiguration("world").perform(context)
-    controllers_file = LaunchConfiguration("controllers_file").perform(context)
 
     # Resolve world path if not absolute
     if not os.path.isabs(world_path):

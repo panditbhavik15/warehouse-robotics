@@ -1,0 +1,44 @@
+# E4 site-pilot readiness record — TEMPLATE.
+#
+# This records the prerequisites from docs/engineering/SITE_PILOT.md section 2
+# so that tools/site_pilot_readiness.py can refuse a pilot that starts without
+# them or outside the E3-validated domain. It is not a pilot authorisation and
+# it is not evidence: every <placeholder> below must be replaced by the real
+# document reference, and the safety-case reference is supplied by the safety
+# workstream — this tool cannot verify it.
+#
+# Validate the structure (what CI runs):
+#   python tools/site_pilot_readiness.py config/e4/site-pilot-template.yaml --validate-only
+#
+# Check readiness against an E3 report (blocked until that report is a pass):
+#   python tools/site_pilot_readiness.py <record>.yaml --out generated/site_pilot_readiness.json
+
+schema_version: "1.0.0"
+pilot_id: "TEMPLATE-not-an-approved-pilot"
+site: "<site name and reference>"
+
+phase5_closure: "<Phase 5 closure record reference>"
+e3_report: "generated/e3_campaign_report.json"
+site_agreement: "<signed site document reference>"
+safety_case: "<ISO 3691-4 safety-case workstream output reference>"
+site_survey: "<survey record reference>"
+logging_plan: "<how site and matched simulation mission logs will be captured>"
+
+domain:
+  floors: ["<floor label 1>", "<floor label 2>"]
+  max_payload_kg: 50
+  max_speed_mps: 0.8
+  min_aisle_width_m: 1.7
+  hours: "<operating hours covered by the site agreement>"
+  supervision: "<supervision arrangement>"
+
+task_mix:
+  - class: "<task class 1>"
+    missions: 4
+    repeats: 5
+  - class: "<task class 2>"
+    missions: 3
+    repeats: 5
+  - class: "<task class 3>"
+    missions: 3
+    repeats: 5

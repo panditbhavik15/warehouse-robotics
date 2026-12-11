@@ -1,20 +1,26 @@
 <?xml version="1.0"?>
 <!-- Valtoryn task behavior tree — reference AMR warehouse mission.
-     Executes NavigateToPose to pick station, simulated docking, payload pick stub,
-     navigation to drop station, simulated docking, payload drop stub, and return.
+     Executes NavigateToPose to the pick station and then DockRobot, payload pick
+     stub, navigation to the drop station, DockRobot, payload drop stub, and return.
+
+     STATUS: DockRobot and the payload nodes are explicit fail-closed stubs (no
+     docking mechanism, payload mechanism or verification exists). Run as written,
+     this mission navigates to the pick station and then terminates with FAILURE at
+     the first DockRobot; it is a structure/contract demonstration, not a working
+     pick-and-place mission. Nothing in it has been validated on hardware.
 -->
 <root BTCPP_format="4">
   <BehaviorTree ID="ValtorynRefAmrMission">
     <Sequence name="warehouse_mission">
       <!-- 1. Transit to Pick Station 1 -->
       <NavigateToPose name="navigate_to_pick_1" position_x="-7.0" position_y="4.0" orientation_yaw="0.0"/>
-      <!-- 2. Docking at Pick Station 1 -->
+      <!-- 2. Docking at Pick Station 1 (fail-closed stub: returns FAILURE) -->
       <DockRobot name="dock_pick_1" station_id="station_pick_1"/>
       <!-- 3. Explicit non-functional payload pick stub -->
       <PayloadPickStub name="pick_tote_001" station_id="station_pick_1" payload_id="tote_001"/>
       <!-- 4. Transit along Aisle 1 to Drop Station 1 -->
       <NavigateToPose name="navigate_to_drop_1" position_x="7.0" position_y="4.0" orientation_yaw="0.0"/>
-      <!-- 5. Docking at Drop Station 1 -->
+      <!-- 5. Docking at Drop Station 1 (fail-closed stub: returns FAILURE) -->
       <DockRobot name="dock_drop_1" station_id="station_drop_1"/>
       <!-- 6. Explicit non-functional payload drop stub -->
       <PayloadDropStub name="drop_tote_001" station_id="station_drop_1" payload_id="tote_001"/>

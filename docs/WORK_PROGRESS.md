@@ -872,3 +872,8 @@ The current default-branch baseline includes ROS 2 Jazzy/Gazebo Harmonic multi-r
 The authoritative component matrix is now [docs/engineering/IMPLEMENTATION_STATUS.md](engineering/IMPLEMENTATION_STATUS.md). The key physical caveat is explicit: the C++ ROS hardware plugin has a TCP daemon client, but the Python drive daemon currently instantiates virtual drives only. SocketCAN receive/dispatch and a physical CiA 402 drive adapter are not complete. The daemon rejects SocketCAN rather than implying physical readiness. Physical CAN, IMU, safety-channel, E3 and E4 evidence remains tracked by issues #18–#23.
 
 This checkpoint supersedes earlier statements in the chronology that described multi-robot Gazebo bring-up, HTTP hardening, or the VDA MQTT gateway as future work.
+
+
+## 2026-12-06 — Correction: drive-daemon physical path wording
+
+The 2026-12-03 reconciliation above (and the README, SECURITY.md, IMPLEMENTATION_STATUS, DECISION_GATES and DEPENDENCY_MATRIX text it fed) said the daemon only creates virtual drives and rejects SocketCAN. The source had already moved on: `PhysicalCiA402Drive` (master side), `SocketCanBus` subscription/dispatch and `tools/run_drive_bench_check.py` exist (see `docs/engineering/CAN_BENCH_VALIDATION.md`). They are exercised only on the virtual bus and have not been run against a physical drive. The documents now say that, and the daemon refuses a `socketcan:` bus unless `--allow-unvalidated-physical-bus` is passed (QA audit issues #67 and #73).

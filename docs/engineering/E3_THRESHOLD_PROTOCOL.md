@@ -179,6 +179,16 @@ python tools/eval_run.py generated/vs1/<log>.jsonl --evidence E3 \
 set, compute `U(M)` across the per-run metrics and compare with §4.2. Processing is a scripted step so
 the same reduction is applied to every run; a hand-picked subset is not a result.
 
+The campaign-level reduction is `tools/e3_campaign.py`. It takes a manifest declaring the condition
+matrix and one log per repeat ([schema](../../schemas/e3-campaign.schema.json); start from
+[`config/e3/campaign-template.yaml`](../../config/e3/campaign-template.yaml)), validates each log
+against its condition, aggregates the repeats with the one-sided bound `U(M)`, and scores the result
+against `config/thresholds/f-dimensions.yaml`. It refuses a log containing `"synthetic": true`, a
+condition with fewer than `N_min` usable repeats, a floor or payload that contradicts the manifest, a
+checksum mismatch, and — the point of the exercise — any comparison against a threshold that is not
+`MEASURED` in the registry. A campaign whose logs exist but whose thresholds do not yet produces
+`status: thresholds_unmeasured`, not a pass.
+
 ## 7. Confirming the limits (closing VS-1)
 
 For each metric and condition set, after the campaign:

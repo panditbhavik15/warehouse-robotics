@@ -10,12 +10,66 @@ It never publishes into the safety domain and never commands motion —
 consumers (e.g. the fleet bridge) read the verdict and choose to stop
 requesting motion when it is DENY.
 
-Requires ROS 2 (rclpy + valtoryn_interfaces). Not unit-tested on this
-host; logic coverage is in tests/test_safety_gate.py.
+The adapter logic that does not need rclpy lives in :class:`SafetyMonitorCore`
+and :func:`message_age_seconds`, so it is unit-tested without ROS in
+``src/valtoryn_safety/test/test_safety_monitor_node.py`` (QA audit #92).
+The node itself still needs ROS 2 (rclpy + valtoryn_interfaces) to run.
 """
 from __future__ import annotations
 
 import time
+
+from .safety_gate import (
+    GateResult,
+    SafetySnapshot,
+    Verdict,
+    evaluate,
+    snapshot_from_msg,
+    stamp_from_message_age,
+)
+
+# Freshness bound for the safety-domain heartbeat.
+HEARTBEAT_TIMEOUT_S = 0.5
+
+
+def message_age_seconds(stamp_sec: int, stamp_nanosec: int, clock_now_ns: int) -> float:
+    """Age of a message from its own stamp; NaN when the stamp is unset.
+
+    An unset stamp (0,0) cannot prove freshness, so it maps to NaN and the gate
+    denies. ``clock_now_ns`` is ROS clock time in nanoseconds.
+    """
+    if stamp_sec == 0 and stamp_nanosec == 0:
+        return float("nan")
+    stamp_ns = stamp_sec * 1_000_000_000 + stamp_nanosec
+    return (clock_now_ns - stamp_ns) * 1e-9
+
+
+class SafetyMonitorCore:
+    """Transport-free part of the safety monitor: status in, verdict out."""
+
+    def __init__(self, heartbeat_timeout: float = HEARTBEAT_TIMEOUT_S) -> None:
+        self.heartbeat_timeout = heartbeat_timeout
+        self.snapshot: SafetySnapshot | None = None
+        self.last_seen = 0.0
+
+    def on_status(self, msg, receipt: float, message_age: float) -> SafetySnapshot:
+        """Record a status message received at ``receipt`` (monotonic seconds).
+
+        ``message_age`` is how old the message already was on arrival; a
+        negative value means its stamp is in the future.
+        """
+        stamp = stamp_from_message_age(receipt, message_age)
+        self.snapshot = snapshot_from_msg(msg, stamp=stamp)
+        self.last_seen = receipt
+        return self.snapshot
+
+    def gate(self, now: float) -> GateResult:
+        return evaluate(
+            self.snapshot, now=now, heartbeat_timeout=self.heartbeat_timeout
+        )
+
+    def allows_motion(self, now: float) -> bool:
+        return self.gate(now).verdict in (Verdict.ALLOW, Verdict.ALLOW_DEGRADED)
 
 
 def main() -> int:
@@ -26,11 +80,6 @@ def main() -> int:
         from std_msgs.msg import Bool
 
         from valtoryn_interfaces.msg import SafetyStatus
-        from valtoryn_safety.safety_gate import (
-            SafetySnapshot,
-            Verdict,
-            evaluate,
-        )
     except ImportError as exc:  # pragma: no cover - ROS not installed here
         raise SystemExit(
             "safety_monitor_node requires ROS 2 (rclpy, std_msgs, "
@@ -40,13 +89,16 @@ def main() -> int:
     class SafetyMonitorNode(Node):
         def __init__(self) -> None:
             super().__init__("safety_monitor")
-            self._snap: SafetySnapshot | None = None
-            self._last_seen = 0.0
-            self._timeout = 0.5
-            # safety state is safety-relevant: reliable + transient local
+            self._core = SafetyMonitorCore()
+            self._timeout = self._core.heartbeat_timeout
+            # Safety state is safety-relevant: RELIABLE, but VOLATILE on purpose.
+            # TRANSIENT_LOCAL would hand a (re)started monitor the last
+            # latched status of a possibly dead safety domain; liveness needs
+            # a fresh publish, not a replay. (A TRANSIENT_LOCAL publisher is
+            # still compatible with this VOLATILE subscriber.)
             qos = QoSProfile(
                 reliability=ReliabilityPolicy.RELIABLE,
-                durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                durability=DurabilityPolicy.VOLATILE,
                 depth=1,
             )
             self.create_subscription(
@@ -56,22 +108,15 @@ def main() -> int:
             self.create_timer(0.05, self._tick)
 
         def _on_status(self, msg: SafetyStatus) -> None:
-            stamp = time.monotonic()
-            self._snap = SafetySnapshot(
-                stamp=stamp,
-                safety_domain_alive=msg.safety_domain_alive,
-                emergency_stop_active=msg.emergency_stop_active,
-                protective_field_clear=msg.protective_field_clear,
-                degraded_mode=msg.degraded_mode,
-                safety_state_id=msg.safety_state_id,
-                battery_soc=msg.battery_soc,
+            # Freshness comes from when the status was produced, not received.
+            age = message_age_seconds(
+                msg.stamp.sec, msg.stamp.nanosec, self.get_clock().now().nanoseconds
             )
-            self._last_seen = stamp
+            self._core.on_status(msg, time.monotonic(), age)
 
         def _tick(self) -> None:
-            # If no message has ever arrived, _snap stays None -> DENY.
-            result = evaluate(self._snap, now=time.monotonic(),
-                              heartbeat_timeout=self._timeout)
+            # If no message has ever arrived, the snapshot stays None -> DENY.
+            result = self._core.gate(time.monotonic())
             msg = Bool()
             msg.data = result.verdict in (Verdict.ALLOW, Verdict.ALLOW_DEGRADED)
             self._pub.publish(msg)

@@ -85,6 +85,15 @@ slot.
 | SP-G3 Evaluation | KPI comparison per section 6 | Report produced with E4 label and the safety-case reference; divergence reported as a finding |
 | SP-G4 Claims review | Safety workstream plus owner review the report and its domain bounds | Claim wording matches the validated domain; no safety or production claim added |
 
+SP-G1 is executable. `tools/site_pilot_readiness.py` takes a readiness record ([schema](../../schemas/site-pilot-conditions.schema.json);
+start from [`config/e4/site-pilot-template.yaml`](../../config/e4/site-pilot-template.yaml)) and checks that
+SP-1..SP-6 each carry a reference, that the E3 report for this variant is an `e3_campaign` report
+labelled E3 with status `pass`, and that the site's floors, maximum payload and maximum speed sit
+inside the domain that report records. It exits 2 while any prerequisite is missing or still a
+placeholder, so a pilot cannot be started on an incomplete or out-of-domain evidence package. It
+checks that the SP-4 reference exists — it cannot verify the safety case, and the readiness record it
+writes says so.
+
 ## 6. KPIs and evaluation
 
 | KPI | Source field | Comparison |

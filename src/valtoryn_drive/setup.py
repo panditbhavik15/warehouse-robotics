@@ -11,6 +11,7 @@ setup(
         ("share/" + package_name, ["package.xml"]),
     ],
     install_requires=["setuptools"],
+    python_requires=">=3.10",
     extras_require={
         # Optional: required only for the physical socketcan bus.
         # The virtual bus (HIL/sim/tests) needs nothing extra.

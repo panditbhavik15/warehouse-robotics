@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "site-pilot-conditions.schema.json",
+  "title": "Valtoryn E4 site-pilot readiness record",
+  "description": "Declares the pilot's prerequisites (SP-1 to SP-6) and the site conditions it intends to operate in. Checked by tools/site_pilot_readiness.py against the E3 campaign report, so a pilot cannot start on missing evidence or outside the validated domain.",
+  "type": "object",
+  "required": [
+    "schema_version", "pilot_id", "site", "phase5_closure", "e3_report",
+    "site_agreement", "safety_case", "site_survey", "logging_plan",
+    "domain", "task_mix"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+    "pilot_id": {"type": "string", "minLength": 3},
+    "site": {"type": "string", "minLength": 2},
+    "phase5_closure": {
+      "type": "string", "minLength": 3,
+      "description": "SP-1: reference to the Phase 5 closure record (bench evidence, #18-#20)."
+    },
+    "e3_report": {
+      "type": "string", "minLength": 3,
+      "description": "SP-2: path to the e3_campaign report for the exact variant being piloted."
+    },
+    "site_agreement": {
+      "type": "string", "minLength": 3,
+      "description": "SP-3: reference to the signed site document (area, hours, task mix, supervision, exclusion zones, e-stop ownership)."
+    },
+    "safety_case": {
+      "type": "string", "minLength": 3,
+      "description": "SP-4: reference to the ISO 3691-4 safety-case workstream output authorising the pilot domain. Supplied by the owner; this tool cannot verify it."
+    },
+    "site_survey": {
+      "type": "string", "minLength": 3,
+      "description": "SP-5: reference to the geometry/floor/traffic survey."
+    },
+    "logging_plan": {
+      "type": "string", "minLength": 3,
+      "description": "SP-6: how the site and matched simulation mission logs will be captured (JSONL per SITE_PILOT section 3)."
+    },
+    "domain": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["floors", "max_payload_kg", "max_speed_mps"],
+      "properties": {
+        "floors": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 2}},
+        "max_payload_kg": {"type": "number", "minimum": 0},
+        "max_speed_mps": {"type": "number", "exclusiveMinimum": 0},
+        "min_aisle_width_m": {"type": "number", "exclusiveMinimum": 0},
+        "hours": {"type": "string"},
+        "supervision": {"type": "string"}
+      }
+    },
+    "task_mix": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["class", "missions", "repeats"],
+        "properties": {
+          "class": {"type": "string", "minLength": 2},
+          "missions": {"type": "integer", "minimum": 1},
+          "repeats": {"type": "integer", "minimum": 1}
+        }
+      }
+    }
+  }
+}

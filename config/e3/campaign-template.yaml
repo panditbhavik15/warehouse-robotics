@@ -1,0 +1,55 @@
+# E3 campaign manifest template (issue #21, protocol section 6.1 of
+# docs/engineering/E3_THRESHOLD_PROTOCOL.md).
+#
+# This is a TEMPLATE. It describes no executed run: copy it, replace every
+# placeholder, and point the runs at logs recorded on the real vehicle. The
+# placeholders below deliberately do not exist as files, so running the tool
+# against this file without --validate-only fails on the missing logs.
+#
+# Validation only (what CI runs):
+#   python tools/e3_campaign.py config/e3/campaign-template.yaml --validate-only
+#
+# After a real campaign:
+#   python tools/e3_campaign.py <your-manifest>.yaml --out generated/e3_campaign_report.json
+#
+# Every condition needs at least --min-runs logs (default 5, protocol section 5).
+# Each log is an eval_run JSONL file recorded on hardware; a log containing
+# "synthetic": true is refused, because generated logs cannot be E3 evidence.
+
+schema_version: "1.0.0"
+campaign_id: "TEMPLATE-not-an-executed-campaign"
+robot: "valtoryn-ref-amr"
+variant: "diff-v1"
+operator: "<operator>"
+notes: "Template only. Replace every placeholder before use."
+
+ground_truth:
+  method: "motion_capture"          # motion_capture | surveyed_marks | total_station
+  reference: "<calibration / procedure reference>"
+  uncertainty_m: 0.01               # replace with the measured uncertainty
+  clock_sync: "<how pose streams were synchronised (PTP/NTP/trigger)>"
+
+conditions:
+  - id: "concrete-0kg-0p3-straight"
+    floor: "concrete"
+    payload_kg: 0
+    speed_mps: 0.3
+    manoeuvre: "straight_10m"
+    runs:
+      - {path: "generated/e3/concrete-0kg-0p3-straight-r0.jsonl", run: 0}
+      - {path: "generated/e3/concrete-0kg-0p3-straight-r1.jsonl", run: 1}
+      - {path: "generated/e3/concrete-0kg-0p3-straight-r2.jsonl", run: 2}
+      - {path: "generated/e3/concrete-0kg-0p3-straight-r3.jsonl", run: 3}
+      - {path: "generated/e3/concrete-0kg-0p3-straight-r4.jsonl", run: 4}
+
+  - id: "epoxy-25kg-0p6-square"
+    floor: "epoxy"
+    payload_kg: 25
+    speed_mps: 0.6
+    manoeuvre: "closed_square_10m"
+    runs:
+      - {path: "generated/e3/epoxy-25kg-0p6-square-r0.jsonl", run: 0}
+      - {path: "generated/e3/epoxy-25kg-0p6-square-r1.jsonl", run: 1}
+      - {path: "generated/e3/epoxy-25kg-0p6-square-r2.jsonl", run: 2}
+      - {path: "generated/e3/epoxy-25kg-0p6-square-r3.jsonl", run: 3}
+      - {path: "generated/e3/epoxy-25kg-0p6-square-r4.jsonl", run: 4}

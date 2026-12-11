@@ -61,14 +61,14 @@ class VirtualCanBus:
 
 
 class SocketCanBus:
-    """Incomplete SocketCAN transport scaffold backed by python-can.
+    """SocketCAN transport backed by python-can (unvalidated on hardware).
 
-    This class can open a python-can SocketCAN bus and install a receive
-    notifier, but its drive-node subscription interface is not implemented
-    and no physical CiA 402 drive adapter consumes it. It is not currently
-    usable by DriveDaemon and must not be treated as a physical backend.
-    Requires python-can and a configured interface if used for transport
-    development.
+    Opens a python-can SocketCAN bus, supports per-COB-ID and wildcard
+    subscription and dispatches received frames from a notifier thread; the
+    master-side ``PhysicalCiA402Drive`` consumes it. The receive/dispatch path
+    needs a real interface and is not covered by the offline tests, and no
+    physical run has been recorded, so it must not be treated as a validated
+    physical backend. Requires python-can and a configured interface.
     """
 
     def __init__(self, channel: str, bitrate: int = 500_000) -> None:

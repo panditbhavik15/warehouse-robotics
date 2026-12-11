@@ -20,7 +20,8 @@ Contract (all under ``/api/v1``):
 ``GET  /health``              Liveness and facility map version.
 ``GET  /facility``            Facility summary (version, frame, counts).
 ``POST /orders``              Submit an order; requires ``Idempotency-Key``.
-``GET  /orders``              List orders, optional ``?state=`` filter.
+``GET  /orders``              List orders, optional ``?state=`` filter and
+                              ``?limit=`` (1-1000) / ``?offset=`` paging.
 ``GET  /orders/{id}``         One order.
 ``POST /orders/{id}/outcome`` Report a pick/drop outcome (true|false|null).
 ``POST /orders/{id}/verification``
@@ -31,9 +32,18 @@ Contract (all under ``/api/v1``):
 ``POST /robots/{id}/position``
                               Robot gateway callback: reached a route node.
 ``POST /robots/{id}/completed``
-                              Robot gateway callback: route finished.
+                              Robot gateway callback: route finished (409
+                              ROUTE_NOT_FINISHED until the final node is reported).
 ``POST /robots/{id}/connectivity``
                               Robot gateway callback: link lost/restored.
+``POST /robots/{id}/telemetry``
+                              Robot gateway callback: reported battery state
+                              of charge (``battery`` 0..1); drives charge
+                              dispatch and return to service.
+``POST /robots/{id}/hold/clear``
+                              Operator/gateway: confirm the position of a
+                              robot held after a mid-route failed/ambiguous
+                              outcome (``node``, optional ``force``).
 ``GET  /snapshot``            Full coordinator snapshot.
 ============================  =================================================
 
@@ -49,27 +59,33 @@ and live-master interoperability remain unverified.
 """
 from __future__ import annotations
 
+import functools
 import hmac
 import json
+import math
 import os
 import re
 import ssl
 import sys
 import threading
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
-from .coordinator import FleetCoordinator, Order, OrderState
+from .coordinator import FleetCoordinator, IdempotencyConflict, Order, OrderState
 from .dispatch import OrderRequest, RobotState
 from .facility_model import FacilityMap
-from .state_io import save_state
+from .state_io import coordinator_from_dict, coordinator_to_dict, save_state
 
 API_PREFIX = "/api/v1"
 API_VERSION = "v1"
 MAX_BODY_BYTES = 1 << 20
+# Client-chosen order ids appear in URL paths, logs and state files, so they are
+# restricted to a conservative, URL-safe alphabet.
+ORDER_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
 ROBOT_NOT_FOUND = "ROBOT_NOT_FOUND"
 ORDER_NOT_FOUND = "ORDER_NOT_FOUND"
 
@@ -91,6 +107,44 @@ def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+class PersistenceFailed(Exception):
+    """Writing the state file failed after the in-memory state changed."""
+
+
+def _mutating(method):
+    """Run a state-changing service method atomically w.r.t. persistence.
+
+    If persisting fails the in-memory coordinator is rolled back to its state
+    before the call and the client gets ``503 PERSISTENCE_FAILED``: the change
+    is neither visible nor durable, so a retry (idempotent for orders) is safe.
+    Without a state file nothing can fail to persist and no snapshot is taken."""
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            snapshot = None
+            if self._state_path is not None:
+                snapshot = (
+                    coordinator_to_dict(self.coordinator),
+                    dict(self._keys),
+                    self._order_seq,
+                )
+            try:
+                return method(self, *args, **kwargs)
+            except PersistenceFailed:
+                restored = coordinator_from_dict(self.facility, snapshot[0])
+                self.coordinator.__dict__.update(restored.__dict__)
+                self._keys = snapshot[1]
+                self._order_seq = snapshot[2]
+                raise ApiError(
+                    503,
+                    "PERSISTENCE_FAILED",
+                    "the change could not be saved and was rolled back; retry later",
+                ) from None
+
+    return wrapper
+
+
 class OrderService:
     """Order intake and execution service over one coordinator.
 
@@ -109,7 +163,16 @@ class OrderService:
         clock: Callable[[], float] | None = None,
         order_prefix: str = "ord",
         state_path: str | None = None,
+        allow_client_time: bool = True,
+        max_terminal_orders: int | None = None,
     ) -> None:
+        # Retention: keep at most this many finished orders in memory and in
+        # the state file (None keeps everything).
+        self.max_terminal_orders = max_terminal_orders
+        # ``allow_client_time`` keeps the simulator/test contract where callers
+        # supply ``time``. Deployments that face untrusted clients should pass
+        # False so every timestamp comes from the service clock.
+        self.allow_client_time = allow_client_time
         self.facility = facility
         self.coordinator = coordinator
         self._clock = clock or time.monotonic
@@ -125,8 +188,16 @@ class OrderService:
         }
 
     def _persist(self) -> None:
+        if self.max_terminal_orders is not None:
+            removed = self.coordinator.prune_terminal(self.max_terminal_orders)
+            if removed:
+                remaining = {o.idempotency_key for o in self.coordinator.orders}
+                self._keys = {k: v for k, v in self._keys.items() if k in remaining}
         if self._state_path is not None:
-            save_state(self.coordinator, self._state_path)
+            try:
+                save_state(self.coordinator, self._state_path)
+            except OSError as exc:
+                raise PersistenceFailed(str(exc)) from exc
 
     # ---- helpers ------------------------------------------------------
     def now(self) -> float:
@@ -135,9 +206,17 @@ class OrderService:
     def _time(self, body: dict[str, Any]) -> float:
         if "time" not in body:
             return self.now()
+        if not self.allow_client_time:
+            raise ApiError(
+                400,
+                "INVALID_REQUEST",
+                "'time' is not accepted; timestamps come from the server clock",
+            )
         value = body["time"]
-        if not _is_number(value):
-            raise ApiError(400, "INVALID_REQUEST", "'time' must be a number")
+        if not _is_number(value) or not math.isfinite(value):
+            raise ApiError(
+                400, "INVALID_REQUEST", "'time' must be a finite number"
+            )
         return float(value)
 
     def _order(self, order_id: str) -> Order:
@@ -208,6 +287,7 @@ class OrderService:
                 if robot.robot_id in self.coordinator.charge_tasks
                 else False
             ),
+            "hold": self._hold_view(robot.robot_id),
             "capabilities": [
                 {
                     "name": capability.name,
@@ -219,6 +299,17 @@ class OrderService:
                     robot.capabilities.values(), key=lambda c: c.name
                 )
             ],
+        }
+
+    def _hold_view(self, robot_id: str) -> dict[str, Any] | None:
+        hold = self.coordinator.holds.get(robot_id)
+        if hold is None:
+            return None
+        return {
+            "reason": hold.reason,
+            "since": round(hold.since, 3),
+            "order_id": hold.order_id,
+            "held_nodes": list(hold.node_ids),
         }
 
     def robots(self) -> list[dict[str, Any]]:
@@ -264,6 +355,7 @@ class OrderService:
             }
 
     # ---- order intake --------------------------------------------------
+    @_mutating
     def submit_order(
         self, body: dict[str, Any], idempotency_key: str | None = None
     ) -> tuple[dict[str, Any], bool]:
@@ -319,7 +411,17 @@ class OrderService:
             if not isinstance(priority, int) or isinstance(priority, bool):
                 raise ApiError(400, "INVALID_REQUEST", "'priority' must be an integer")
 
+            target_robot = self._string(body, "robot_id", required=False)
+            if target_robot and target_robot not in self.coordinator.robots:
+                raise ApiError(400, "INVALID_REQUEST", f"unknown robot {target_robot!r}")
             order_id = self._string(body, "order_id", required=False)
+            if order_id and not ORDER_ID_PATTERN.fullmatch(order_id):
+                raise ApiError(
+                    400,
+                    "INVALID_REQUEST",
+                    "'order_id' must be 1-64 characters from A-Z a-z 0-9 . _ : - "
+                    "and start with a letter or digit",
+                )
             created = key not in self._keys
             request = OrderRequest(
                 order_id=order_id or self._next_order_id(),
@@ -332,9 +434,20 @@ class OrderService:
                 dropoff_node=dropoff_node,
                 require_verified=require_verified,
                 priority=priority,
+                robot_id=target_robot,
             )
+            existing_id = self._keys.get(key)
+            if order_id and existing_id is not None and existing_id != order_id:
+                raise ApiError(
+                    409,
+                    "IDEMPOTENCY_KEY_REUSED",
+                    f"idempotency key {key!r} belongs to order {existing_id!r}, "
+                    f"not {order_id!r}",
+                )
             try:
                 order = self.coordinator.submit(request, self._time(body))
+            except IdempotencyConflict as exc:
+                raise ApiError(409, "IDEMPOTENCY_KEY_REUSED", str(exc)) from exc
             except ValueError as exc:
                 raise ApiError(409, "ORDER_CONFLICT", str(exc)) from exc
             if created:
@@ -342,6 +455,7 @@ class OrderService:
             self._persist()
             return order.snapshot(), created
 
+    @_mutating
     def dispatch(self, body: dict[str, Any]) -> dict[str, Any]:
         """Dispatch every pending order that can start now."""
         with self._lock:
@@ -355,6 +469,7 @@ class OrderService:
             }
 
     # ---- outcome reporting ---------------------------------------------
+    @_mutating
     def report_outcome(self, order_id: str, body: dict[str, Any]) -> dict[str, Any]:
         """Report a pick/drop outcome: ``true``, ``false`` or ``null`` (ambiguous)."""
         with self._lock:
@@ -379,6 +494,7 @@ class OrderService:
             self._persist()
             return order.snapshot()
 
+    @_mutating
     def resolve_verification(
         self, order_id: str, body: dict[str, Any]
     ) -> dict[str, Any]:
@@ -410,6 +526,7 @@ class OrderService:
             return resolved.snapshot()
 
     # ---- robot execution callbacks -------------------------------------
+    @_mutating
     def robot_position(self, robot_id: str, body: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             robot = self._robot(robot_id)
@@ -429,6 +546,7 @@ class OrderService:
             self._persist()
             return self._robot_view(robot)
 
+    @_mutating
     def robot_completed(self, robot_id: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         with self._lock:
             robot = self._robot(robot_id)
@@ -438,7 +556,10 @@ class OrderService:
                     "NO_ACTIVE_ORDER",
                     f"robot {robot_id!r} has no order in progress",
                 )
-            order = self.coordinator.complete_route(robot_id, self._time(body))
+            try:
+                order = self.coordinator.complete_route(robot_id, self._time(body))
+            except ValueError as exc:
+                raise ApiError(409, "ROUTE_NOT_FINISHED", str(exc)) from exc
             self._persist()
             if order is None:
                 # The released base completed while the robot is offline; the
@@ -450,6 +571,43 @@ class OrderService:
                 }
             return 200, {"state": order.state.value, "order": order.snapshot()}
 
+    @_mutating
+    def robot_telemetry(self, robot_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        """Robot gateway callback: reported battery state of charge (0..1)."""
+        with self._lock:
+            robot = self._robot(robot_id)
+            level = body.get("battery")
+            if not _is_number(level) or not math.isfinite(level) or not 0.0 <= level <= 1.0:
+                raise ApiError(
+                    400, "INVALID_REQUEST", "'battery' must be a number between 0 and 1"
+                )
+            self.coordinator.set_battery(robot_id, float(level), self._time(body))
+            self._persist()
+            return self._robot_view(robot)
+
+    @_mutating
+    def robot_clear_hold(self, robot_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        """Confirm where a held robot is and return it to service."""
+        with self._lock:
+            robot = self._robot(robot_id)
+            node_id = self._string(body, "node")
+            if node_id not in self.facility.nodes:
+                raise ApiError(400, "INVALID_REQUEST", f"unknown node {node_id!r}")
+            force = body.get("force", False)
+            if not isinstance(force, bool):
+                raise ApiError(400, "INVALID_REQUEST", "'force' must be a boolean")
+            try:
+                self.coordinator.clear_hold(robot_id, node_id, self._time(body), force)
+            except KeyError:
+                raise ApiError(
+                    409, "NOT_HELD", f"robot {robot_id!r} is not held"
+                ) from None
+            except ValueError as exc:
+                raise ApiError(409, "OUTSIDE_HELD_AREA", str(exc)) from exc
+            self._persist()
+            return self._robot_view(robot)
+
+    @_mutating
     def robot_connectivity(
         self, robot_id: str, body: dict[str, Any]
     ) -> dict[str, Any]:
@@ -480,6 +638,18 @@ class FleetApiHandler(BaseHTTPRequestHandler):
 
     server_version = "ValtorynFleetAPI/0.1"
     protocol_version = "HTTP/1.1"
+    # Idle/slow clients must not pin a thread forever (slow-loris). This is
+    # the socket timeout applied by StreamRequestHandler.setup(); it covers
+    # the TLS handshake, header and body reads.
+    timeout = 30.0
+
+    def setup(self) -> None:
+        if isinstance(self.request, ssl.SSLSocket):
+            # The handshake runs here, in the per-connection thread, so one
+            # client that connects and stays silent cannot block accept().
+            self.request.settimeout(self.timeout)
+            self.request.do_handshake()
+        super().setup()
 
     ROUTES: tuple[tuple[str, str, str], ...] = (
         ("GET", rf"{_PREFIX}/health$", "get_health"),
@@ -515,6 +685,16 @@ class FleetApiHandler(BaseHTTPRequestHandler):
             rf"{_PREFIX}/robots/(?P<robot_id>[^/]+)/connectivity$",
             "post_connectivity",
         ),
+        (
+            "POST",
+            rf"{_PREFIX}/robots/(?P<robot_id>[^/]+)/telemetry$",
+            "post_telemetry",
+        ),
+        (
+            "POST",
+            rf"{_PREFIX}/robots/(?P<robot_id>[^/]+)/hold/clear$",
+            "post_clear_hold",
+        ),
         ("GET", rf"{_PREFIX}/snapshot$", "get_snapshot"),
     )
 
@@ -535,25 +715,29 @@ class FleetApiHandler(BaseHTTPRequestHandler):
         with self.server._buckets_lock:  # type: ignore[attr-defined]
             tokens, last = self.server._buckets.get(key, (float(limit), now))  # type: ignore[attr-defined]
             tokens = min(float(limit), tokens + (now - last) * float(limit))
-            if tokens < 1.0:
-                self.server._buckets[key] = (tokens, now)  # type: ignore[attr-defined]
-                self.server._flush_buckets(now)  # type: ignore[attr-defined]
-                return True
-            self.server._buckets[key] = (tokens - 1.0, now)  # type: ignore[attr-defined]
+            limited = tokens < 1.0
+            self.server._buckets[key] = (tokens if limited else tokens - 1.0, now)  # type: ignore[attr-defined]
+            self.server._evict_buckets(now)  # type: ignore[attr-defined]
             self.server._flush_buckets(now)  # type: ignore[attr-defined]
-            return False
+            return limited
 
     def _audit(self, status: int) -> None:
-        """Append one JSON line per request to the audit log, if configured."""
+        """Append one JSON line per request to the audit log, if configured.
+
+        Every outcome is recorded (2xx, 4xx, 401, 429, 5xx) with the
+        authentication result and a request id, so failed authentication and
+        rate limiting leave a trace. The query string is not logged."""
         path = getattr(self.server, "audit_log_path", None)
         if path is None:
             return
         entry = {
             "ts": round(time.time(), 3),
+            "request_id": getattr(self, "_request_id", ""),
             "client": self.client_address[0],
             "method": self.command,
-            "path": self.path,
+            "path": urlparse(self.path).path,
             "status": status,
+            "auth": getattr(self, "_auth_state", "unknown"),
         }
         try:
             with self.server._audit_lock:  # type: ignore[attr-defined]
@@ -565,19 +749,36 @@ class FleetApiHandler(BaseHTTPRequestHandler):
     def _authenticated(self) -> bool:
         token = self.auth_token
         if token is None:
+            self._auth_state = "disabled"
             return True
         path = urlparse(self.path).path
         if path.rstrip("/") == f"{API_PREFIX}/health":
+            self._auth_state = "exempt"
             return True  # liveness stays open for load balancers/probes
         header = self.headers.get("Authorization", "")
         expected = f"Bearer {token}"
-        return hmac.compare_digest(header, expected)
+        # Compare bytes: hmac.compare_digest raises TypeError for str operands
+        # containing non-ASCII characters, which a client controls.
+        ok = hmac.compare_digest(
+            header.encode("utf-8", "surrogateescape"),
+            expected.encode("utf-8", "surrogateescape"),
+        )
+        self._auth_state = "ok" if ok else "denied"
+        return ok
 
     # ---- plumbing -----------------------------------------------------
     def log_message(self, format: str, *args: Any) -> None:
         log = getattr(self.server, "log", None)
         if log is not None:
             log(format % args)
+
+    def _request_body_unread(self) -> bool:
+        """True if the client announced a body that has not been consumed."""
+        if getattr(self, "_body_read", False):
+            return False
+        length = (self.headers.get("Content-Length") or "").strip()
+        has_length = length not in ("", "0")
+        return has_length or self.headers.get("Transfer-Encoding") is not None
 
     def _send(
         self,
@@ -586,12 +787,24 @@ class FleetApiHandler(BaseHTTPRequestHandler):
         headers: dict[str, str] | None = None,
     ) -> None:
         body = json.dumps(payload, indent=2, default=str).encode("utf-8") + b"\n"
+        headers = dict(headers or {})
+        request_id = getattr(self, "_request_id", "")
+        if request_id:
+            headers["X-Request-Id"] = request_id
+        if self._request_body_unread():
+            # An unread body would be parsed as the next request on a
+            # keep-alive connection (request desync): close instead.
+            self.close_connection = True
+            headers["Connection"] = "close"
+        # Record the outcome before replying so the log is complete by the
+        # time the client sees the response.
+        self._audit(status)
         try:
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
-            for name, value in (headers or {}).items():
+            for name, value in headers.items():
                 self.send_header(name, value)
             self.end_headers()
             if self.command != "HEAD":
@@ -600,6 +813,13 @@ class FleetApiHandler(BaseHTTPRequestHandler):
             pass
 
     def _read_json(self) -> dict[str, Any]:
+        if self.headers.get("Transfer-Encoding") is not None:
+            raise ApiError(
+                411,
+                "LENGTH_REQUIRED",
+                "chunked/transfer-encoded request bodies are not supported; "
+                "send a Content-Length",
+            )
         raw_length = self.headers.get("Content-Length")
         if not raw_length:
             return {}
@@ -616,6 +836,7 @@ class FleetApiHandler(BaseHTTPRequestHandler):
                 f"request body exceeds {MAX_BODY_BYTES} bytes",
             )
         raw = self.rfile.read(length)
+        self._body_read = True
         if not raw.strip():
             return {}
         try:
@@ -629,6 +850,9 @@ class FleetApiHandler(BaseHTTPRequestHandler):
         return document
 
     def _route(self, method: str) -> None:
+        self._body_read = False  # per-request (handler is reused on keep-alive)
+        self._request_id = uuid.uuid4().hex[:16]
+        self._auth_state = "none"
         if self._rate_limited():
             self._send(
                 429,
@@ -674,13 +898,23 @@ class FleetApiHandler(BaseHTTPRequestHandler):
             except ApiError as exc:
                 self._send(exc.status, exc.payload())
                 return
-            except Exception as exc:  # pragma: no cover - defensive
+            except Exception as exc:
+                # Log the details server-side; the client only gets a generic
+                # message and a correlation id (exception text can contain
+                # filesystem paths or internal state).
+                log = getattr(self.server, "log", None)
+                if log is not None:
+                    log(
+                        f"request {self._request_id} failed: "
+                        f"{type(exc).__name__}: {exc}"
+                    )
                 self._send(
                     500,
                     {
                         "error": {
                             "code": "INTERNAL_ERROR",
-                            "detail": f"{type(exc).__name__}: {exc}",
+                            "detail": "internal server error; quote request id "
+                            f"{self._request_id} when reporting it",
                         }
                     },
                 )
@@ -689,7 +923,6 @@ class FleetApiHandler(BaseHTTPRequestHandler):
                 status, payload = result
             else:
                 status, payload = 200, result
-            self._audit(int(status))
             self._send(int(status), payload)
             return
 
@@ -715,6 +948,11 @@ class FleetApiHandler(BaseHTTPRequestHandler):
             },
         )
 
+    @staticmethod
+    def _param(match: re.Match[str], name: str) -> str:
+        """Path parameter with percent-escapes decoded (after route splitting)."""
+        return unquote(match.group(name))
+
     def _idempotency_key(self) -> str | None:
         return self.headers.get("Idempotency-Key")
 
@@ -734,12 +972,27 @@ class FleetApiHandler(BaseHTTPRequestHandler):
     ) -> dict[str, Any]:
         state = query.get("state", [None])[0]
         orders = self.service.orders(state)
-        return {"orders": orders, "count": len(orders)}
+        total = len(orders)
+
+        def _page(name: str, default: int | None) -> int | None:
+            raw = query.get(name, [None])[0]
+            if raw is None:
+                return default
+            if not raw.isdigit():
+                raise ApiError(400, "INVALID_REQUEST", f"'{name}' must be a non-negative integer")
+            return int(raw)
+
+        offset = _page("offset", 0) or 0
+        limit = _page("limit", None)
+        if limit is not None and not 1 <= limit <= 1000:
+            raise ApiError(400, "INVALID_REQUEST", "'limit' must be between 1 and 1000")
+        orders = orders[offset:] if limit is None else orders[offset : offset + limit]
+        return {"orders": orders, "count": len(orders), "total": total, "offset": offset}
 
     def get_order(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
     ) -> dict[str, Any]:
-        return self.service.order(match.group("order_id"))
+        return self.service.order(self._param(match, "order_id"))
 
     def post_order(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
@@ -754,12 +1007,12 @@ class FleetApiHandler(BaseHTTPRequestHandler):
     def post_outcome(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
     ) -> dict[str, Any]:
-        return self.service.report_outcome(match.group("order_id"), body)
+        return self.service.report_outcome(self._param(match, "order_id"), body)
 
     def post_verification(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
     ) -> dict[str, Any]:
-        return self.service.resolve_verification(match.group("order_id"), body)
+        return self.service.resolve_verification(self._param(match, "order_id"), body)
 
     def post_dispatch(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
@@ -775,22 +1028,32 @@ class FleetApiHandler(BaseHTTPRequestHandler):
     def get_robot(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
     ) -> dict[str, Any]:
-        return self.service.robot(match.group("robot_id"))
+        return self.service.robot(self._param(match, "robot_id"))
 
     def post_position(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
     ) -> dict[str, Any]:
-        return self.service.robot_position(match.group("robot_id"), body)
+        return self.service.robot_position(self._param(match, "robot_id"), body)
 
     def post_completed(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
     ) -> tuple[int, dict[str, Any]]:
-        return self.service.robot_completed(match.group("robot_id"), body)
+        return self.service.robot_completed(self._param(match, "robot_id"), body)
 
     def post_connectivity(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
     ) -> dict[str, Any]:
-        return self.service.robot_connectivity(match.group("robot_id"), body)
+        return self.service.robot_connectivity(self._param(match, "robot_id"), body)
+
+    def post_telemetry(
+        self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
+    ) -> dict[str, Any]:
+        return self.service.robot_telemetry(self._param(match, "robot_id"), body)
+
+    def post_clear_hold(
+        self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
+    ) -> dict[str, Any]:
+        return self.service.robot_clear_hold(self._param(match, "robot_id"), body)
 
     def get_snapshot(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
@@ -838,20 +1101,88 @@ class FleetApiServer(ThreadingHTTPServer):
         self._buckets_lock = threading.Lock()
         self._bucket_path = None
         self._bucket_flush_at = 0.0
+        self._bucket_evict_at = 0.0
         self.audit_log_path = None
         self._audit_lock = threading.Lock()
+        self.ssl_context: ssl.SSLContext | None = None
         super().__init__(server_address, FleetApiHandler)
 
+    def get_request(self):  # type: ignore[no-untyped-def]
+        conn, addr = super().get_request()
+        if self.ssl_context is not None:
+            # Wrap per connection without handshaking here: the handshake is
+            # performed (with a timeout) in the handler thread.
+            conn = self.ssl_context.wrap_socket(
+                conn, server_side=True, do_handshake_on_connect=False
+            )
+        return conn, addr
+
+    def handle_error(self, request, client_address) -> None:  # type: ignore[no-untyped-def]
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ssl.SSLError, OSError, TimeoutError)):
+            # Failed handshakes, resets and timeouts are routine client
+            # behaviour, not server faults: log one line, no traceback.
+            if self.log is not None:
+                self.log(f"connection from {client_address[0]} dropped: {exc}")
+            return
+        super().handle_error(request, client_address)
+
+    # Rate-limit buckets: an entry whose bucket has refilled to full carries no
+    # information, so it can be dropped; the table is also capped so many
+    # distinct source addresses (e.g. IPv6) cannot grow memory without bound.
+    MAX_BUCKETS = 10_000
+    BUCKET_EVICT_INTERVAL = 60.0
+
+    def _evict_buckets(self, now: float) -> None:
+        """Drop refilled (and, over the cap, the oldest) buckets. Caller holds the lock."""
+        limit = float(self.rate_limit or 0.0)
+        if limit <= 0:
+            return
+        if len(self._buckets) <= self.MAX_BUCKETS and (
+            now - self._bucket_evict_at < self.BUCKET_EVICT_INTERVAL
+        ):
+            return
+        self._bucket_evict_at = now
+        for key in [
+            k
+            for k, (tokens, last) in self._buckets.items()
+            if tokens + (now - last) * limit >= limit
+        ]:
+            del self._buckets[key]
+        if len(self._buckets) > self.MAX_BUCKETS:
+            oldest_first = sorted(self._buckets.items(), key=lambda kv: kv[1][1])
+            for key, _value in oldest_first[: len(self._buckets) - self.MAX_BUCKETS]:
+                del self._buckets[key]
+
     def load_rate_buckets(self, path: str | Path) -> None:
-        """Restore persisted rate-limit buckets (best effort)."""
+        """Restore persisted rate-limit buckets (best effort).
+
+        The file stores wall-clock times: ``time.monotonic()`` is meaningless
+        across restarts or reboots, so each bucket's age is rebuilt from the
+        wall clock (never negative) and re-expressed on this process's
+        monotonic clock. Files in the old format (raw monotonic stamps) are
+        ignored."""
         try:
             data = json.loads(Path(path).read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return
-        if isinstance(data, dict):
-            for key, pair in data.items():
-                if isinstance(pair, list) and len(pair) == 2:
-                    self._buckets[key] = (float(pair[0]), float(pair[1]))
+        if not isinstance(data, dict) or data.get("version") != 2:
+            return
+        buckets = data.get("buckets")
+        if not isinstance(buckets, dict):
+            return
+        wall, mono = time.time(), time.monotonic()
+        for key, pair in buckets.items():
+            if not (isinstance(pair, list) and len(pair) == 2):
+                continue
+            try:
+                tokens, saved_wall = float(pair[0]), float(pair[1])
+            except (TypeError, ValueError):
+                continue
+            if not (math.isfinite(tokens) and math.isfinite(saved_wall)):
+                continue
+            age = max(0.0, wall - saved_wall)
+            self._buckets[str(key)] = (tokens, mono - age)
 
     def _flush_buckets(self, now: float) -> None:
         """Persist rate-limit buckets at most once per second."""
@@ -859,11 +1190,18 @@ class FleetApiServer(ThreadingHTTPServer):
         if path is None or now - self._bucket_flush_at < 1.0:
             return
         self._bucket_flush_at = now
+        wall = time.time()
         try:
             tmp = path.with_suffix(path.suffix + ".tmp")
             tmp.write_text(
                 json.dumps(
-                    {key: [t, last] for key, (t, last) in self._buckets.items()}
+                    {
+                        "version": 2,
+                        "buckets": {
+                            key: [t, wall - (now - last)]
+                            for key, (t, last) in self._buckets.items()
+                        },
+                    }
                 ),
                 encoding="utf-8",
             )
@@ -905,8 +1243,9 @@ def make_server(
             server.server_close()
             raise ValueError("certfile and keyfile must be given together")
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(certfile, keyfile)
-        server.socket = context.wrap_socket(server.socket, server_side=True)
+        server.ssl_context = context
     return server
 
 
