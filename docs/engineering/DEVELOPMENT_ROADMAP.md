@@ -51,7 +51,7 @@ Docking and physical payload pick/drop remain explicit fail-closed stubs. The si
 - HTTP order API with optional bearer-token authentication, TLS, rate limiting, audit logging, and optional atomic JSON persistence.
 - VDA 5050 v3 JSON/state builders and a thin pluggable MQTT gateway.
 
-**Remaining:** live VDA 5050 master interoperability; upstream RMF/LIF import validation; real WMS contract validation; production-grade persistence, authorization scopes and deployment hardening; multi-host throughput; richer horizon/action semantics; and physical fleet testing.
+**Remaining:** live VDA 5050 master interoperability; upstream RMF/LIF import validation; real WMS contract validation; delay/ETA propagation and cancellation, with time-windowed reservations deferred (ADR-015); production-grade persistence, authorization scopes and deployment hardening; multi-host throughput; richer horizon/action semantics; and physical fleet testing.
 
 See [Facility and fleet layer](../architecture/FACILITY_AND_FLEET_LAYER.md).
 

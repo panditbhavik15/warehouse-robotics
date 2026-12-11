@@ -80,6 +80,9 @@ The baseline coordinator uses an intentionally conservative whole-route reservat
 
 This approach prevents cyclic waiting in the baseline because no robot holds a partial reservation while waiting for more. It limits concurrency on shared aisles. Negotiated, time-window or finer-grained reservation approaches are future work; this is not an Open-RMF traffic negotiation implementation.
 
+Reservations carry no time dimension, and the coordinator does not estimate arrival times. A delayed robot keeps its whole route reserved, and waiting orders report `queue_detail` "route held by another robot" with no expected wait. Robot progress arrives only as discrete node reports (`POST /robots/{id}/position`, `POST /robots/{id}/completed`), so the coordinator learns that a robot is late only when a report does not arrive. Operator cancellation is not implemented: a robot can be held after a failed or ambiguous outcome, but no cancel operation releases a route early. These limits, the evidence and the decision to defer time-windowed reservations and ETA-aware ordering are recorded in
+[ADR-015](ARCHITECTURE_DECISION_RECORDS.md).
+
 Order states are:
 
 `PENDING → IN_PROGRESS → COMPLETED`
