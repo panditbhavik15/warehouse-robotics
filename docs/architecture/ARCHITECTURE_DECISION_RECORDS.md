@@ -458,9 +458,29 @@ fleet [FACT R07 §4.3].
 3. **The baseline stays event-based**, with these documented consequences: no delay propagation, no
    ETA in queue details or order responses, and no operator cancellation.
 4. **Delay reporting is the first follow-up, not time windows.** The smallest useful step is a
-   timestamped progress/ETA report from the robot gateway with an optional delay reason, which the
-   coordinator can turn into a wait estimate for queued orders. This ADR records that step as
-   proposed work, not as implemented behaviour.
+   timestamped progress/ETA report from the robot gateway with an optional delay reason. This step
+   is now implemented (see below); time windows and ETA-aware ordering are still not implemented.
+
+**Implemented follow-up — robot progress/ETA report.** `POST /api/v1/robots/{id}/progress` accepts
+`eta_seconds` (finite, >= 0, or null) and an optional free-text `delay_reason` (at most 200
+characters) for a robot that holds a reserved route. The coordinator stores one report per robot
+(`ProgressReport` in `coordinator.py`) with the robot id, order id, current route index and length,
+the reported ETA, the reason and the coordinator time of the report. A report is dropped when the
+route ends and on restart: it is runtime state, not persisted state. `GET /robots/{id}`,
+`GET /snapshot` and `GET /orders/{id}` expose the report as `progress`. A report is marked `stale`
+after `progress_stale_after` seconds (default 60). For a `PENDING` order the order API returns
+`wait_estimate`, computed as the longest *fresh* reported ETA among robots that hold a reservation
+or a charge task. It is labelled `kind: lower_bound`; robots with no usable report are listed in
+`unreported_robots` or `stale_robots` so a caller can see the bound is incomplete.
+
+**What the report does not do.** It adds no start or end time to a reservation, so a delayed robot
+still blocks its reserved route for as long as the delay lasts. It does not reorder the waiting
+queue, preempt a robot, replan a route or cancel work; there is still no operator cancel operation.
+It does not verify or extrapolate the robot's claim: the coordinator stores the number the robot
+sends, and a missing report is unknown, not zero. `wait_estimate` is not an arrival time for a
+queued order, because that order has no assigned robot and no fixed route yet, and is not a
+commitment to a WMS. Staleness uses coordinator time from the caller, not a synchronised
+wall clock.
 
 **Consequences.**
 - A delayed robot blocks its reserved route for as long as it is late; throughput on shared aisles
@@ -468,8 +488,9 @@ fleet [FACT R07 §4.3].
 - A WMS or operator must not read `queue_detail` as an ETA, and must not expect a cancel to work.
   To stop work, the order is failed or parked for verification, or the robot is held
   (`report_outcome`, `RobotHold`).
-- No code, test or interface changed for this decision. The reservation snapshot and the order API
-  keep their current shape.
+- The order and robot responses gained `progress` and `wait_estimate` fields; the reservation
+  snapshot, reservation keys and queue order are unchanged. A caller must treat both new fields as
+  live reporting, not as a time window on any node or lane.
 
 **Risks.** A long delay or a lost robot keeps reservations and starves the queue until a human
 resolves it. A site contract that requires live ETAs or cancellation cannot be met by the current
