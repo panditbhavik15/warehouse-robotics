@@ -182,6 +182,15 @@ jobs:
           . /opt/ros/jazzy/setup.sh
           colcon build --event-handlers console_direct+
 
+      # Issue #88: prove the scenarios still pass with the fail-closed gate in
+      # the command path. The gate is fed by the labelled simulated status
+      # source, so this checks the wiring, not a safety domain.
+      - name: Run scenarios with the safety gate on (simulated status)
+        run: |
+          . /opt/ros/jazzy/setup.sh
+          . install/setup.sh
+          python3 tools/run_scenarios.py --runs 1 --safety-gate --timeout 480
+
       - name: Run Gazebo Harmonic & Nav2 scenario verification suite
         run: |
           . /opt/ros/jazzy/setup.sh

@@ -191,6 +191,9 @@ def launch_setup(context, *args, **kwargs):
                 "cmd_vel_in": "/cmd_vel_smoothed",
                 "cmd_vel_out": "/diff_drive_controller/cmd_vel",
                 "use_sim_time": "True",
+                # Simulation has no safety domain, so the gate is fed by a
+                # clearly labelled simulated source. Never use it on hardware.
+                "simulated_status": "True",
             }.items(),
             condition=IfCondition(LaunchConfiguration("safety_gate")),
         )

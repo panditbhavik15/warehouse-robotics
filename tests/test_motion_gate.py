@@ -31,6 +31,10 @@ from valtoryn_safety.safety_gate import (  # noqa: E402
     verdict_code,
     verdict_from_code,
 )
+from valtoryn_safety.sim_safety_status_node import (  # noqa: E402
+    SIMULATED_STATE_ID,
+    status_values,
+)
 
 
 def core_with(verdict: Verdict | None = None, receipt: float = 100.0) -> MotionGateCore:
@@ -160,6 +164,30 @@ class VerdictCodeTests(unittest.TestCase):
                     verdict_from_code(code)
 
 
+class SimulatedStatusTests(unittest.TestCase):
+    """The simulated status source says clearly that it is simulated."""
+
+    def test_healthy_values_allow_motion(self):
+        values = status_values()
+        self.assertTrue(values["safety_domain_alive"])
+        self.assertTrue(values["protective_field_clear"])
+        self.assertFalse(values["emergency_stop_active"])
+        self.assertFalse(values["degraded_mode"])
+
+    def test_the_state_id_marks_the_data_as_simulated(self):
+        self.assertIn("SIMULATED", SIMULATED_STATE_ID)
+        self.assertEqual(status_values()["safety_state_id"], SIMULATED_STATE_ID)
+
+    def test_degraded_mode_is_optional(self):
+        self.assertTrue(status_values(degraded_mode=True)["degraded_mode"])
+
+    def test_the_node_logs_that_it_is_not_a_safety_domain(self):
+        source = (ROOT / "src/valtoryn_safety/valtoryn_safety/sim_safety_status_node.py")
+        text = source.read_text(encoding="utf-8")
+        self.assertIn("SIMULATED SafetyStatus source", text)
+        self.assertIn("safety domain and say nothing about real safety", text)
+
+
 class WiringTests(unittest.TestCase):
     """The static half of issue #88: launch entry, message, consumer."""
 
@@ -179,7 +207,7 @@ class WiringTests(unittest.TestCase):
         launch = self.read("src/valtoryn_bringup/launch/safety_gate.launch.py")
         self.assertIn("valtoryn-safety-monitor", launch)
         self.assertIn("valtoryn-safety-gate", launch)
-        self.assertIn("publisher exists in this repository", launch)
+        self.assertIn("simulated_safety_status", launch)
 
     def test_simulation_starts_the_gate_only_when_asked(self):
         sim = self.read("src/valtoryn_bringup/launch/sim_bringup.launch.py")
@@ -209,6 +237,22 @@ class WiringTests(unittest.TestCase):
         node = self.read("src/valtoryn_safety/valtoryn_safety/safety_monitor_node.py")
         self.assertIn("/safety_gate_status", node)
         self.assertIn("verdict_code", node)
+
+    def test_simulation_uses_the_labelled_simulated_status_source(self):
+        launch = self.read("src/valtoryn_bringup/launch/safety_gate.launch.py")
+        self.assertIn("valtoryn-sim-safety-status", launch)
+        self.assertIn('"simulated_status"', launch)
+        sim = self.read("src/valtoryn_bringup/launch/sim_bringup.launch.py")
+        self.assertIn('"simulated_status": "True"', sim)
+
+    def test_scenario_runner_can_enable_the_gate(self):
+        runner = self.read("tools/run_scenarios.py")
+        self.assertIn("--safety-gate", runner)
+        self.assertIn("safety_gate:=True", runner)
+
+    def test_ci_runs_the_scenarios_with_the_gate(self):
+        workflow = self.read(".github/workflows/checks.yml")
+        self.assertIn("--safety-gate", workflow)
 
 
 if __name__ == "__main__":

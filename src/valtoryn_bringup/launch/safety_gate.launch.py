@@ -16,11 +16,13 @@ shipped simulation configuration the Nav2 collision monitor also writes
   ``safety_gate:=True``), or
 - keep it and set its ``cmd_vel_out_topic`` to this file's ``cmd_vel_in``.
 
-No ``SafetyStatus`` publisher exists in this repository. A bringup that uses
-this file must supply one; without it the monitor never receives a status and
-the gate stays closed at zero velocity. That is the intended fail-closed
-behaviour, and it is why ``sim_bringup.launch.py`` starts this file only when
-``safety_gate:=True``.
+A bringup that uses this file must supply a ``SafetyStatus`` source; without
+one the monitor never receives a status and the gate stays closed at zero
+velocity. That is the intended fail-closed behaviour.
+
+For simulation only, ``simulated_status:=True`` starts the clearly labelled
+``simulated_safety_status`` node, which publishes healthy samples so the gate
+can be exercised in Gazebo. That node is not a safety domain.
 
 This is not a safety-rated stop path.
 """
@@ -28,6 +30,7 @@ from __future__ import annotations
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
+from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
@@ -39,6 +42,7 @@ def generate_launch_description() -> LaunchDescription:
     degraded_speed_scale = LaunchConfiguration("degraded_speed_scale")
     publish_rate = LaunchConfiguration("publish_rate")
     use_sim_time = LaunchConfiguration("use_sim_time")
+    simulated_status = LaunchConfiguration("simulated_status")
 
     monitor = Node(
         package="valtoryn_safety",
@@ -63,6 +67,15 @@ def generate_launch_description() -> LaunchDescription:
             }
         ],
         output="screen",
+    )
+
+    simulated_status_source = Node(
+        package="valtoryn_safety",
+        executable="valtoryn-sim-safety-status",
+        name="simulated_safety_status",
+        parameters=[{"use_sim_time": use_sim_time}],
+        output="screen",
+        condition=IfCondition(simulated_status),
     )
 
     return LaunchDescription(
@@ -97,7 +110,16 @@ def generate_launch_description() -> LaunchDescription:
                 default_value="False",
                 description="Use the simulation clock",
             ),
+            DeclareLaunchArgument(
+                "simulated_status",
+                default_value="False",
+                description=(
+                    "SIMULATION ONLY: publish healthy SafetyStatus samples from "
+                    "the simulated_safety_status node"
+                ),
+            ),
             monitor,
             velocity_gate,
+            simulated_status_source,
         ]
     )
