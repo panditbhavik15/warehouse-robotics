@@ -80,6 +80,9 @@ The baseline coordinator uses an intentionally conservative whole-route reservat
 
 This approach prevents cyclic waiting in the baseline because no robot holds a partial reservation while waiting for more. It limits concurrency on shared aisles. Negotiated, time-window or finer-grained reservation approaches are future work; this is not an Open-RMF traffic negotiation implementation.
 
+Reservations carry no time dimension. A robot gateway can send a timestamped progress/ETA report for its current route (`POST /robots/{id}/progress` with `eta_seconds` and an optional `delay_reason`). The coordinator stores one report per robot, shows it as `progress` on the robot and order responses, marks it stale after 60 s, and turns fresh reports into a lower-bound `wait_estimate` for pending orders. The report does not add a time window to a reservation: a delayed robot still keeps its whole route reserved, and waiting orders still report `queue_detail` "route held by another robot". The report does not reorder the queue, preempt a robot, replan a route, or verify or extrapolate the robot's number, and `wait_estimate` is not an arrival promise for a queued order. Robot progress otherwise arrives only as discrete node reports (`POST /robots/{id}/position`, `POST /robots/{id}/completed`). Operator cancellation is not implemented: a robot can be held after a failed or ambiguous outcome, but no cancel operation releases a route early. These limits, the evidence and the decision to defer time-windowed reservations and ETA-aware ordering are recorded in
+[ADR-015](ARCHITECTURE_DECISION_RECORDS.md).
+
 Order states are:
 
 `PENDING → IN_PROGRESS → COMPLETED`
@@ -113,13 +116,14 @@ The `/api/v1` surface includes:
 | `POST /dispatch` | Dispatch pending work |
 | `GET /robots` and `GET /robots/{id}` | Query robot state/capabilities |
 | `POST /robots/{id}/position` | Robot-gateway route-progress callback |
+| `POST /robots/{id}/progress` | Robot-gateway timestamped progress/ETA report (runtime-only, no time window) |
 | `POST /robots/{id}/completed` | Robot-gateway route-completion callback |
 | `POST /robots/{id}/connectivity` | Connectivity-loss/reconnect callback |
 | `GET /snapshot` | Coordinator snapshot |
 
 The service enforces an idempotency key, validates request fields and facility nodes, and reports dispatch denials through order state. Optional hardening includes bearer-token authentication, TLS, per-client token-bucket rate limiting and audit logging.
 
-Optional `state_path` persistence serializes the coordinator into one versioned JSON document with a checksum and atomic file replacement. It preserves orders, reservations, routes, robot states, charging tasks, offline reconciliation and events across a service restart. It is not a transactional database: there is no replication, multi-writer coordination, database migration framework, or production backup strategy.
+Optional `state_path` persistence serializes the coordinator into one versioned JSON document with a checksum and atomic file replacement. It preserves orders, reservations, routes, robot states, charging tasks, offline reconciliation and events across a service restart. Progress/ETA reports are runtime-only and are not persisted; after a restart they are absent until a robot reports again. It is not a transactional database: there is no replication, multi-writer coordination, database migration framework, or production backup strategy.
 
 The API has been exercised over loopback HTTP in tests and CI. It has not been validated against an external WMS or deployed behind a production identity, network, secret-management and observability stack.
 

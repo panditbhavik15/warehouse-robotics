@@ -406,3 +406,100 @@ bring-up exposes protocol gaps; CAN-FD vendor protocols are supported only as pe
 PDO layout of the selected drive; heartbeat and node-guarding timeouts measured at the bench. None
 of these can be settled from a development host — the mapping file ships as `[REC]`/`[UNRESOLVED]`
 placeholders for that reason.
+
+---
+
+## ADR-015 — No time dimension in reservations: delay, ETA and cancellation propagation deferred
+
+**Status:** Decided · **Date:** 2026-12-11 · **Resolves:** issue #115 · **Refines:** ADR-008
+
+**Context.** The baseline coordinator reserves a whole route as a set of node and lane owners
+(`coordinator.py`: `node_owner`, `edge_owner`, `_try_reserve`). Each entry maps an id to a robot id.
+It holds no start time, no end time and no validity window. A route is reserved atomically at
+dispatch and released as the robot reports nodes (`advance_to`).
+
+Because of this, a delayed robot gives other robots no information. It keeps its reservations while
+the delay lasts. Waiting orders stay `PENDING` with the detail "route held by another robot", and the
+order API returns that text without an expected wait. Robot progress reaches the coordinator only as
+discrete node reports (`POST /robots/{id}/position`, `POST /robots/{id}/completed` in `api.py`), so a
+late robot is detected only by the absence of a report. Robot selection uses `Route.duration` from
+the facility graph (`dispatch.py`); that is a static graph cost, not a live ETA.
+
+Cancellation has the same gap. The coordinator has no cancel or release-by-operator operation. The
+VDA 5050 gateway logs `instantActions` as unsupported and ignores them (`vda_mqtt.py`), so a
+master's cancel or pause request is rejected visibly, never applied.
+
+**Options.**
+1. **Time-windowed reservations.** Reserve a node or lane for a time interval, replan on delay and
+   resolve conflicts by negotiation.
+2. **ETA-aware queue ordering.** Keep event-based reservations, but order the waiting queue and
+   report a wait estimate from robot-reported ETAs.
+3. **Keep the event-based model and add explicit delay/cancel reporting** without time windows.
+4. **Keep the model unchanged and record the limitation only.**
+
+**Evidence.** Open-RMF's traffic schedule is "a living database whose contents will change over time
+to reflect delays, cancelations, or route changes"; every fleet manager must report the expected
+itineraries of its vehicles, and a detected conflict starts a negotiation that a third-party judge
+resolves [FACT R07-S04, opened 2026-12-11]. Its Full Control fleet-adapter contract lists "ETA to
+destination", and the Read Only contract needs an ETA or average speed [FACT R07-S04]. RMF therefore
+handles delay through two inputs this repository does not have: a live ETA/itinerary feed from every
+robot, and an authority that can renegotiate and reissue itineraries. R07 §4.3 records the matching
+trade-off: reservation approaches are predictable but need conservative reservations and cannot
+reroute a released base, while schedule-and-negotiation approaches need live itineraries from every
+fleet [FACT R07 §4.3].
+
+**Decision.**
+1. **Time-windowed reservations are out of scope** for the current software baseline. They need the
+   live ETA feed and the negotiation authority above, and they would replace the property the
+   baseline is built on: no robot holds a partial reservation while it waits (ADR-008).
+2. **ETA-aware queue ordering is also not implemented.** The only ETA available today is the static
+   graph route duration. It does not change when a robot is delayed, so ordering work by it would
+   imply knowledge the system does not have. An order must not be given an arrival estimate.
+3. **The baseline stays event-based**, with these documented consequences: no delay propagation, no
+   ETA in queue details or order responses, and no operator cancellation.
+4. **Delay reporting is the first follow-up, not time windows.** The smallest useful step is a
+   timestamped progress/ETA report from the robot gateway with an optional delay reason. This step
+   is now implemented (see below); time windows and ETA-aware ordering are still not implemented.
+
+**Implemented follow-up — robot progress/ETA report.** `POST /api/v1/robots/{id}/progress` accepts
+`eta_seconds` (finite, >= 0, or null) and an optional free-text `delay_reason` (at most 200
+characters) for a robot that holds a reserved route. The coordinator stores one report per robot
+(`ProgressReport` in `coordinator.py`) with the robot id, order id, current route index and length,
+the reported ETA, the reason and the coordinator time of the report. A report is dropped when the
+route ends and on restart: it is runtime state, not persisted state. `GET /robots/{id}`,
+`GET /snapshot` and `GET /orders/{id}` expose the report as `progress`. A report is marked `stale`
+after `progress_stale_after` seconds (default 60). For a `PENDING` order the order API returns
+`wait_estimate`, computed as the longest *fresh* reported ETA among robots that hold a reservation
+or a charge task. It is labelled `kind: lower_bound`; robots with no usable report are listed in
+`unreported_robots` or `stale_robots` so a caller can see the bound is incomplete.
+
+**What the report does not do.** It adds no start or end time to a reservation, so a delayed robot
+still blocks its reserved route for as long as the delay lasts. It does not reorder the waiting
+queue, preempt a robot, replan a route or cancel work; there is still no operator cancel operation.
+It does not verify or extrapolate the robot's claim: the coordinator stores the number the robot
+sends, and a missing report is unknown, not zero. `wait_estimate` is not an arrival time for a
+queued order, because that order has no assigned robot and no fixed route yet, and is not a
+commitment to a WMS. Staleness uses coordinator time from the caller, not a synchronised
+wall clock.
+
+**Consequences.**
+- A delayed robot blocks its reserved route for as long as it is late; throughput on shared aisles
+  falls. This is already the accepted cost of the deadlock-free baseline.
+- A WMS or operator must not read `queue_detail` as an ETA, and must not expect a cancel to work.
+  To stop work, the order is failed or parked for verification, or the robot is held
+  (`report_outcome`, `RobotHold`).
+- The order and robot responses gained `progress` and `wait_estimate` fields; the reservation
+  snapshot, reservation keys and queue order are unchanged. A caller must treat both new fields as
+  live reporting, not as a time window on any node or lane.
+
+**Risks.** A long delay or a lost robot keeps reservations and starves the queue until a human
+resolves it. A site contract that requires live ETAs or cancellation cannot be met by the current
+baseline.
+
+**Revisit triggers.** Any of the following reopens options 1 and 2: a robot gateway that reports a
+timestamped ETA and delay reason; a second fleet that needs negotiated conflict resolution; a site
+or WMS contract that requires arrival estimates or operator cancellation; measured queue starvation
+from delays in a multi-robot campaign.
+
+**Unresolved.** Whether a target site requires delay propagation in its WMS contract; whether VDA
+5050 `cancelOrder`/`startPause` support is required for master interoperability.

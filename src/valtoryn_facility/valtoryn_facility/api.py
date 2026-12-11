@@ -31,6 +31,11 @@ Contract (all under ``/api/v1``):
 ``GET  /robots/{id}``         One robot.
 ``POST /robots/{id}/position``
                               Robot gateway callback: reached a route node.
+``POST /robots/{id}/progress``
+                              Robot gateway callback: timestamped progress/ETA
+                              report for the current route (``eta_seconds``,
+                              optional ``delay_reason``). Adds no time window
+                              and does not reorder or cancel work.
 ``POST /robots/{id}/completed``
                               Robot gateway callback: route finished (409
                               ROUTE_NOT_FINISHED until the final node is reported).
@@ -53,6 +58,10 @@ audit logging and restart-safe single-file JSON persistence are available via
 ``make_server``/``serve_fleet_api``. It is **not** a production service and
 makes no WMS interoperability claim: there is no authorization-scope model,
 distributed/transactional database, clock synchronization or WMS adapter.
+Progress reports are runtime-only: they are stored per robot, are not
+persisted and are dropped when the route ends. ``GET /orders/{id}`` shows the
+report of an in-progress order's robot as ``progress``, and a lower-bound
+``wait_estimate`` for a pending order. Neither field is an arrival promise.
 The contract has not been validated with an actual WMS. The VDA 5050 MQTT
 gateway is a separate module (``vda_mqtt.py``), and full horizon semantics
 and live-master interoperability remain unverified.
@@ -288,6 +297,7 @@ class OrderService:
                 else False
             ),
             "hold": self._hold_view(robot.robot_id),
+            "progress": self.coordinator.progress_view(robot.robot_id),
             "capabilities": [
                 {
                     "name": capability.name,
@@ -334,15 +344,18 @@ class OrderService:
                         f"{sorted(value.value for value in OrderState)}",
                     )
                 return [
-                    order.snapshot()
+                    self.coordinator.order_snapshot(order)
                     for order in self.coordinator.orders
                     if order.state.value == state
                 ]
-            return [order.snapshot() for order in self.coordinator.orders]
+            return [
+                self.coordinator.order_snapshot(order)
+                for order in self.coordinator.orders
+            ]
 
     def order(self, order_id: str) -> dict[str, Any]:
         with self._lock:
-            return self._order(order_id).snapshot()
+            return self.coordinator.order_snapshot(self._order(order_id))
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -453,7 +466,7 @@ class OrderService:
             if created:
                 self._keys[key] = order.order_id
             self._persist()
-            return order.snapshot(), created
+            return self.coordinator.order_snapshot(order), created
 
     @_mutating
     def dispatch(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -463,9 +476,14 @@ class OrderService:
             started = self.coordinator.assign_pending(t)
             self._persist()
             return {
-                "started": [order.snapshot() for order in started],
+                "started": [
+                    self.coordinator.order_snapshot(order) for order in started
+                ],
                 "pending": len(self.coordinator.pending_orders()),
-                "orders": [order.snapshot() for order in self.coordinator.orders],
+                "orders": [
+                    self.coordinator.order_snapshot(order)
+                    for order in self.coordinator.orders
+                ],
             }
 
     # ---- outcome reporting ---------------------------------------------
@@ -492,7 +510,7 @@ class OrderService:
             except ValueError as exc:
                 raise ApiError(409, "INVALID_ORDER_STATE", str(exc)) from exc
             self._persist()
-            return order.snapshot()
+            return self.coordinator.order_snapshot(order)
 
     @_mutating
     def resolve_verification(
@@ -523,7 +541,7 @@ class OrderService:
             except ValueError as exc:
                 raise ApiError(409, "INVALID_ORDER_STATE", str(exc)) from exc
             self._persist()
-            return resolved.snapshot()
+            return self.coordinator.order_snapshot(resolved)
 
     # ---- robot execution callbacks -------------------------------------
     @_mutating
@@ -569,7 +587,43 @@ class OrderService:
                     "order": None,
                     "robot": self._robot_view(robot),
                 }
-            return 200, {"state": order.state.value, "order": order.snapshot()}
+            return 200, {
+                "state": order.state.value,
+                "order": self.coordinator.order_snapshot(order),
+            }
+
+    @_mutating
+    def robot_progress(self, robot_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        """Robot gateway callback: timestamped progress/ETA for the route."""
+        with self._lock:
+            robot = self._robot(robot_id)
+            eta = body.get("eta_seconds")
+            if eta is not None and (
+                not _is_number(eta) or not math.isfinite(eta) or eta < 0
+            ):
+                raise ApiError(
+                    400,
+                    "INVALID_REQUEST",
+                    "'eta_seconds' must be a finite number >= 0 or null",
+                )
+            reason = body.get("delay_reason", "")
+            if not isinstance(reason, str):
+                raise ApiError(
+                    400, "INVALID_REQUEST", "'delay_reason' must be a string"
+                )
+            try:
+                self.coordinator.report_progress(
+                    robot_id,
+                    eta_seconds=None if eta is None else float(eta),
+                    delay_reason=reason,
+                    t=self._time(body),
+                )
+            except KeyError as exc:
+                raise ApiError(409, "NO_ACTIVE_ROUTE", str(exc)) from exc
+            except ValueError as exc:
+                raise ApiError(400, "INVALID_REQUEST", str(exc)) from exc
+            self._persist()
+            return self._robot_view(robot)
 
     @_mutating
     def robot_telemetry(self, robot_id: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -625,7 +679,11 @@ class OrderService:
             self._persist()
             return {
                 "robot": self._robot_view(robot),
-                "order": None if order is None else order.snapshot(),
+                "order": (
+                    None
+                    if order is None
+                    else self.coordinator.order_snapshot(order)
+                ),
             }
 
 
@@ -674,6 +732,11 @@ class FleetApiHandler(BaseHTTPRequestHandler):
             "POST",
             rf"{_PREFIX}/robots/(?P<robot_id>[^/]+)/position$",
             "post_position",
+        ),
+        (
+            "POST",
+            rf"{_PREFIX}/robots/(?P<robot_id>[^/]+)/progress$",
+            "post_progress",
         ),
         (
             "POST",
@@ -1034,6 +1097,11 @@ class FleetApiHandler(BaseHTTPRequestHandler):
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
     ) -> dict[str, Any]:
         return self.service.robot_position(self._param(match, "robot_id"), body)
+
+    def post_progress(
+        self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
+    ) -> dict[str, Any]:
+        return self.service.robot_progress(self._param(match, "robot_id"), body)
 
     def post_completed(
         self, match: re.Match[str], body: dict[str, Any], query: dict[str, list[str]]
