@@ -191,6 +191,13 @@ class WiringTests(unittest.TestCase):
         setup = self.read("src/valtoryn_safety/setup.py")
         self.assertIn("valtoryn-safety-gate", setup)
 
+    def test_scripts_install_under_the_safety_package(self):
+        # A copy-paste from valtoryn_drive put the scripts in the wrong prefix,
+        # so `ros2 run valtoryn_safety ...` found no executable.
+        setup_cfg = self.read("src/valtoryn_safety/setup.cfg")
+        self.assertIn("install_scripts=$base/lib/valtoryn_safety", setup_cfg)
+        self.assertIn("script_dir=$base/lib/valtoryn_safety", setup_cfg)
+
     def test_consumer_reads_a_verdict_and_refuses_unknown_codes(self):
         node = self.read(
             "src/valtoryn_safety/valtoryn_safety/safety_gate_consumer_node.py"
