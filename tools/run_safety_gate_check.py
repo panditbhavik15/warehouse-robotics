@@ -86,10 +86,11 @@ def main() -> int:
     node = Node("safety_gate_check")
     status_pub = node.create_publisher(SafetyStatus, "/safety_status", 10)
     cmd_pub = node.create_publisher(TwistStamped, "/cmd_vel_in", 10)
-    seen = {"linear": None, "verdict": None, "allowed": None}
+    seen = {"linear": None, "at": 0.0, "verdict": None, "allowed": None}
 
     def on_cmd(msg: TwistStamped) -> None:
         seen["linear"] = msg.twist.linear.x
+        seen["at"] = time.monotonic()
 
     def on_gate(msg: SafetyGateStatus) -> None:
         seen["verdict"] = msg.verdict_name
@@ -124,12 +125,18 @@ def main() -> int:
             rclpy.spin_once(node, timeout_sec=0.02)
             time.sleep(0.03)
 
+    def settle(seconds: float = 0.6) -> None:
+        """Keep reading the output after a phase so late samples arrive."""
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            rclpy.spin_once(node, timeout_sec=0.02)
+
     failures: list[str] = []
 
-    def expect_linear(phase: str, expected: float) -> None:
+    def expect_linear(phase: str, expected: float, since: float) -> None:
         actual = seen["linear"]
-        if actual is None:
-            failures.append(f"{phase}: no velocity received on /cmd_vel_out")
+        if actual is None or seen["at"] < since:
+            failures.append(f"{phase}: no fresh velocity on /cmd_vel_out")
         elif abs(actual - expected) > TOLERANCE:
             failures.append(f"{phase}: expected {expected:.2f} m/s, got {actual:.2f} m/s")
         else:
@@ -149,21 +156,29 @@ def main() -> int:
         if any(p.poll() is not None for p in processes):
             failures.append("a safety node exited during start-up")
         else:
+            since = time.monotonic()
             drive(1.5, status_message())
+            settle()
             expect_verdict("healthy", "allow", True)
-            expect_linear("healthy", REQUEST_LINEAR)
+            expect_linear("healthy", REQUEST_LINEAR, since)
 
+            since = time.monotonic()
             drive(1.0, status_message(emergency_stop_active=True))
+            settle()
             expect_verdict("emergency stop", "deny", False)
-            expect_linear("emergency stop", 0.0)
+            expect_linear("emergency stop", 0.0, since)
 
+            since = time.monotonic()
             drive(1.0, status_message(degraded_mode=True))
+            settle()
             expect_verdict("degraded", "allow_degraded", True)
-            expect_linear("degraded", REQUEST_LINEAR * DEGRADED_SCALE)
+            expect_linear("degraded", REQUEST_LINEAR * DEGRADED_SCALE, since)
 
-            seen["linear"] = None
+            # No status at all: the verdict must go stale and the gate must stop.
+            since = time.monotonic()
             drive(1.0, None)
-            expect_linear("stale verdict", 0.0)
+            settle(1.0)
+            expect_linear("stale verdict", 0.0, since)
     finally:
         node.destroy_node()
         rclpy.shutdown()

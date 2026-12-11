@@ -73,7 +73,9 @@ def main() -> int:
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        # A signal can shut the context down before this block runs.
+        if rclpy.ok():
+            rclpy.shutdown()
     return 0
 
 
