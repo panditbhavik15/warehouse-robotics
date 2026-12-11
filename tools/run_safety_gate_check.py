@@ -42,15 +42,23 @@ def main() -> int:
         print(f"SKIP: ROS 2 not available ({exc})")
         return 2
 
-    monitor_path = shutil.which(MONITOR_EXE)
-    gate_path = shutil.which(GATE_EXE)
-    if monitor_path is None or gate_path is None:
-        print(f"FAIL: console scripts not found ({MONITOR_EXE}, {GATE_EXE}); build and source the workspace")
+    def node_command(executable: str) -> list[str] | None:
+        """Run the installed script, or fall back to the ros2 launcher."""
+        if shutil.which(executable):
+            return [executable]
+        if shutil.which("ros2"):
+            return ["ros2", "run", "valtoryn_safety", executable]
+        return None
+
+    monitor_cmd = node_command(MONITOR_EXE)
+    gate_cmd = node_command(GATE_EXE)
+    if monitor_cmd is None or gate_cmd is None:
+        print(f"FAIL: cannot run {MONITOR_EXE} and {GATE_EXE}; build and source the workspace")
         return 1
 
     processes = [
-        subprocess.Popen([monitor_path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True),
-        subprocess.Popen([gate_path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True),
+        subprocess.Popen(monitor_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True),
+        subprocess.Popen(gate_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True),
     ]
 
     rclpy.init()
@@ -147,7 +155,7 @@ def main() -> int:
                 proc.kill()
                 output = proc.communicate()[0]
             if output:
-                print(f"--- node log ({proc.args[0]}) ---")
+                print(f"--- node log ({' '.join(proc.args)}) ---")
                 print(output.rstrip())
 
     for failure in failures:
