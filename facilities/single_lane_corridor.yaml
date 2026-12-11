@@ -1,0 +1,50 @@
+# Acceptance-scenario facility: one single-lane corridor (issue #116).
+#
+# Scenario use only. Every route between the two bays crosses the same three
+# lane nodes, so a blocked corridor cannot be bypassed by a detour; this is
+# what makes the "single lane" premise true. The reference warehouse
+# (facilities/warehouse_ref.yaml) has three parallel aisles and therefore
+# cannot model a corridor with no alternative path.
+#
+# Status: software/simulation fixture. Not a facility model of a real site and
+# not validated on physical hardware.
+
+schema_version: "1.0.0"
+name: "single-lane-corridor-scenario"
+facility_map_version: 1
+frame: "map"
+default_speed: 1.0
+
+nodes:
+  - id: "bay_west"
+    node_type: "station"
+    pose: { x: -2.0, y: 0.0, theta: 0.0 }
+  - id: "n_west"
+    node_type: "junction"
+    pose: { x: 0.0, y: 0.0, theta: 0.0 }
+  - id: "lane_w"
+    node_type: "waypoint"
+    pose: { x: 3.0, y: 0.0, theta: 0.0 }
+  - id: "lane_mid"
+    node_type: "waypoint"
+    pose: { x: 6.0, y: 0.0, theta: 0.0 }
+  - id: "lane_e"
+    node_type: "waypoint"
+    pose: { x: 9.0, y: 0.0, theta: 0.0 }
+  - id: "n_east"
+    node_type: "junction"
+    pose: { x: 12.0, y: 0.0, theta: 0.0 }
+  - id: "bay_east"
+    node_type: "station"
+    pose: { x: 14.0, y: 0.0, theta: 0.0 }
+
+edges:
+  - { id: "e_bayw_nwest", start_node: "bay_west", end_node: "n_west", max_velocity: 0.8, bidirectional: true, edge_type: "lane" }
+  - { id: "e_nwest_lanew", start_node: "n_west", end_node: "lane_w", max_velocity: 0.8, bidirectional: true, edge_type: "lane" }
+  - { id: "e_lanew_lanemid", start_node: "lane_w", end_node: "lane_mid", max_velocity: 0.8, bidirectional: true, edge_type: "lane" }
+  - { id: "e_lanemid_lanee", start_node: "lane_mid", end_node: "lane_e", max_velocity: 0.8, bidirectional: true, edge_type: "lane" }
+  - { id: "e_lanee_neast", start_node: "lane_e", end_node: "n_east", max_velocity: 0.8, bidirectional: true, edge_type: "lane" }
+  - { id: "e_neast_baye", start_node: "n_east", end_node: "bay_east", max_velocity: 0.8, bidirectional: true, edge_type: "lane" }
+
+zones: []
+assets: []
