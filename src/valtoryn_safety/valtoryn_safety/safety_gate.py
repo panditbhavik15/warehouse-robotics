@@ -38,6 +38,28 @@ class Verdict(Enum):
     DENY = "deny"
 
 
+# Wire codes for ``SafetyGateStatus.verdict`` (issue #88). Keep in step with
+# the constants in ``valtoryn_interfaces/msg/SafetyGateStatus.msg``.
+VERDICT_CODES = {
+    Verdict.ALLOW: 0,
+    Verdict.ALLOW_DEGRADED: 1,
+    Verdict.DENY: 2,
+}
+
+
+def verdict_code(verdict: Verdict) -> int:
+    """Integer code published in ``SafetyGateStatus.verdict``."""
+    return VERDICT_CODES[verdict]
+
+
+def verdict_from_code(code: int) -> Verdict:
+    """Verdict for a wire code. An unknown code raises ``ValueError``."""
+    for verdict, value in VERDICT_CODES.items():
+        if value == code:
+            return verdict
+    raise ValueError(f"unknown safety gate verdict code: {code!r}")
+
+
 @dataclass(frozen=True)
 class SafetySnapshot:
     """Transport-agnostic view of the SafetyStatus message fields."""

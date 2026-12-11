@@ -24,6 +24,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/FacilityMap.msg"
   "msg/FacilityNode.msg"
   "msg/FacilityZone.msg"
+  "msg/SafetyGateStatus.msg"
   "msg/SafetyStatus.msg"
   "srv/GetCapabilities.srv"
   "srv/GetModuleManifest.srv"

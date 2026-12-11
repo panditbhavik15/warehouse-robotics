@@ -43,6 +43,7 @@ def generate_launch_description() -> LaunchDescription:
     yaw = LaunchConfiguration("yaw")
     fleet = LaunchConfiguration("fleet")
     robot2_urdf_path = LaunchConfiguration("robot2_urdf_path")
+    safety_gate = LaunchConfiguration("safety_gate")
 
     default_world = find_file("worlds/warehouse.sdf")
 
@@ -61,6 +62,13 @@ def generate_launch_description() -> LaunchDescription:
     declare_robot2_urdf = DeclareLaunchArgument(
         "robot2_urdf_path", default_value="",
         description="Path to the namespaced amr02 URDF (fleet mode)"
+    )
+    declare_safety_gate = DeclareLaunchArgument(
+        "safety_gate", default_value="False",
+        description=(
+            "Start the safety monitor and fail-closed velocity gate; requires a "
+            "SafetyStatus publisher or the robot stays stopped"
+        ),
     )
 
     bringup_launch_path = os.path.join(
@@ -85,11 +93,20 @@ def generate_launch_description() -> LaunchDescription:
             "yaw": yaw,
             "second_robot": fleet,
             "robot2_urdf_path": robot2_urdf_path,
+            "safety_gate": safety_gate,
         }.items(),
     )
 
+    # The velocity gate must be the only publisher of the drive command
+    # topic, so the collision monitor is off when the gate runs. To keep the
+    # monitor, point its cmd_vel_out_topic at the gate input instead.
     nav2 = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(nav2_launch_path),
+        launch_arguments={
+            "use_collision_monitor": PythonExpression(
+                ["'False' if '", safety_gate, "' == 'True' else 'True'"]
+            ),
+        }.items(),
         condition=UnlessCondition(slam),
     )
 
@@ -122,6 +139,7 @@ def generate_launch_description() -> LaunchDescription:
         declare_yaw,
         declare_fleet,
         declare_robot2_urdf,
+        declare_safety_gate,
         sim_bringup,
         nav2,
         nav2_robot2,

@@ -59,7 +59,7 @@ See [Facility and fleet layer](../architecture/FACILITY_AND_FLEET_LAYER.md).
 
 **Objective:** complete the physical drive, sensing, power, compute, and independent safety interfaces, then collect component-level evidence.
 
-**Software work present:** CiA 402 codec and virtual-drive model; drive daemon and TCP protocol; C++ `ros2_control` daemon client; software HIL runner; parameter registry; safety-gate decision core and ROS adapter.
+**Software work present:** CiA 402 codec and virtual-drive model; drive daemon and TCP protocol; C++ `ros2_control` daemon client; software HIL runner; parameter registry; safety-gate decision core, ROS adapter that keeps the three-way verdict, and a fail-closed velocity-gate consumer with a launch entry (issue #88).
 
 **Not yet achieved:** physical CAN bench validation, real IMU driver/Allan variance, physical safety-domain channel, real-drive HIL, and E2 component measurements. The physical CAN path is blocked until a physical CiA 402 drive adapter and SocketCAN receive/dispatch are implemented and validated.
 
