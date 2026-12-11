@@ -125,10 +125,17 @@ def main() -> int:
             rclpy.spin_once(node, timeout_sec=0.02)
             time.sleep(0.03)
 
-    def settle(seconds: float = 0.6) -> None:
-        """Keep reading the output after a phase so late samples arrive."""
+    def settle(seconds: float = 0.6, status: SafetyStatus | None = None) -> None:
+        """Keep reading the output after a phase so late samples arrive.
+
+        ``status`` must be published again here, or the verdict goes stale
+        during the wait and the gate correctly stops.
+        """
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
+            if status is not None:
+                status.stamp = node.get_clock().now().to_msg()
+                status_pub.publish(status)
             rclpy.spin_once(node, timeout_sec=0.02)
 
     failures: list[str] = []
@@ -156,21 +163,24 @@ def main() -> int:
         if any(p.poll() is not None for p in processes):
             failures.append("a safety node exited during start-up")
         else:
+            healthy = status_message()
             since = time.monotonic()
-            drive(1.5, status_message())
-            settle()
+            drive(1.5, healthy)
+            settle(status=healthy)
             expect_verdict("healthy", "allow", True)
             expect_linear("healthy", REQUEST_LINEAR, since)
 
+            stopped = status_message(emergency_stop_active=True)
             since = time.monotonic()
-            drive(1.0, status_message(emergency_stop_active=True))
-            settle()
+            drive(1.0, stopped)
+            settle(status=stopped)
             expect_verdict("emergency stop", "deny", False)
             expect_linear("emergency stop", 0.0, since)
 
+            degraded = status_message(degraded_mode=True)
             since = time.monotonic()
-            drive(1.0, status_message(degraded_mode=True))
-            settle()
+            drive(1.0, degraded)
+            settle(status=degraded)
             expect_verdict("degraded", "allow_degraded", True)
             expect_linear("degraded", REQUEST_LINEAR * DEGRADED_SCALE, since)
 
