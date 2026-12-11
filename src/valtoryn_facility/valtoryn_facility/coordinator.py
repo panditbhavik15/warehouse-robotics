@@ -24,6 +24,7 @@ Coordination model implemented here:
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
@@ -57,6 +58,19 @@ TERMINAL_STATES = {
     OrderState.FAILED,
     OrderState.REJECTED,
 }
+
+# A delay reason is free text from a robot gateway, so it is bounded before it
+# enters responses, events and logs.
+MAX_DELAY_REASON = 200
+
+
+def _finite_non_negative(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a finite number >= 0")
+    number = float(value)
+    if not math.isfinite(number) or number < 0.0:
+        raise ValueError(f"{name} must be a finite number >= 0, got {value!r}")
+    return number
 
 
 @dataclass
@@ -93,6 +107,51 @@ class RobotHold:
     order_id: str
     node_ids: tuple[str, ...]
     edge_ids: tuple[str, ...]
+
+
+@dataclass
+class ProgressReport:
+    """A timestamped progress/ETA report from one robot gateway (ADR-015).
+
+    The robot states where it is on its reserved route and how many seconds it
+    still needs. The coordinator stores that statement; it does not verify it
+    and does not extrapolate it. A report adds no time window to any
+    reservation. ``reported_at`` is coordinator time ``t`` supplied by the
+    caller, not a wall-clock reading."""
+
+    robot_id: str
+    order_id: str | None
+    node_id: str
+    route_index: int
+    route_length: int
+    eta_seconds: float | None
+    delay_reason: str
+    reported_at: float
+
+    @property
+    def fraction(self) -> float:
+        """Route index as a fraction of the nodes left behind (0..1)."""
+        if self.route_length <= 1:
+            return 1.0
+        return min(1.0, max(0.0, self.route_index / (self.route_length - 1)))
+
+    def snapshot(self, now: float | None = None, stale_after: float = 0.0) -> dict[str, Any]:
+        age = None if now is None else round(max(0.0, now - self.reported_at), 3)
+        return {
+            "robot_id": self.robot_id,
+            "order_id": self.order_id,
+            "node_id": self.node_id,
+            "route_index": self.route_index,
+            "route_length": self.route_length,
+            "fraction": round(self.fraction, 3),
+            "eta_seconds": (
+                None if self.eta_seconds is None else round(self.eta_seconds, 3)
+            ),
+            "delay_reason": self.delay_reason,
+            "reported_at": round(self.reported_at, 3),
+            "age_seconds": age,
+            "stale": None if age is None else age > stale_after,
+        }
 
 
 @dataclass
@@ -168,7 +227,10 @@ class FleetCoordinator:
         charge_threshold: float = 0.30,
         charge_resume: float = 0.80,
         charge_rate: float = 0.01,
+        progress_stale_after: float = 60.0,
     ) -> None:
+        if progress_stale_after < 0:
+            raise ValueError("progress_stale_after must be >= 0")
         self.facility = facility
         self.robots = robots
         self.min_battery = min_battery
@@ -176,6 +238,7 @@ class FleetCoordinator:
         self.charge_threshold = charge_threshold
         self.charge_resume = charge_resume
         self.charge_rate = charge_rate
+        self.progress_stale_after = progress_stale_after
         self.orders: list[Order] = []
         self.node_owner: dict[str, str] = {}
         self.edge_owner: dict[str, str] = {}
@@ -194,6 +257,11 @@ class FleetCoordinator:
         self._offline_completions: dict[str, float] = {}
         self.charge_tasks: dict[str, ChargeTask] = {}
         self.holds: dict[str, RobotHold] = {}
+        # Latest robot-reported progress/ETA per robot. Runtime-only: these
+        # statements describe a live route and are dropped on restart and when
+        # the route ends (``_release``).
+        self.progress: dict[str, ProgressReport] = {}
+        self.last_t = 0.0
         self.events: list[str] = []
 
     # ---- intake -------------------------------------------------------
@@ -657,10 +725,135 @@ class FleetCoordinator:
         self._log(t, f"{robot_id} hold cleared at {node_id}")
 
     def _release(self, robot_id: str) -> None:
+        self.progress.pop(robot_id, None)
         for node_id in [n for n, owner in self.node_owner.items() if owner == robot_id]:
             del self.node_owner[node_id]
         for edge_id in [e for e, owner in self.edge_owner.items() if owner == robot_id]:
             del self.edge_owner[edge_id]
+
+    # ---- progress and wait estimates ----------------------------------
+    def report_progress(
+        self,
+        robot_id: str,
+        *,
+        eta_seconds: float | None = None,
+        delay_reason: str = "",
+        t: float = 0.0,
+    ) -> ProgressReport:
+        """Record a robot's own progress/ETA statement for its current route.
+
+        ``eta_seconds`` is the remaining time the robot reports; ``None`` means
+        it gives no time. ``delay_reason`` is optional free text. The report is
+        stored against the robot and the current route index; it never changes
+        a reservation, the queue order or an order state. Raises ``KeyError``
+        when the robot holds no route and ``ValueError`` for a bad ETA or
+        reason."""
+        route = self.routes.get(robot_id)
+        if route is None:
+            raise KeyError(f"robot {robot_id!r} holds no reserved route")
+        eta = None if eta_seconds is None else _finite_non_negative(eta_seconds, "eta_seconds")
+        if not isinstance(delay_reason, str):
+            raise ValueError("delay_reason must be a string")
+        reason = delay_reason.strip()
+        if len(reason) > MAX_DELAY_REASON:
+            raise ValueError(
+                f"delay_reason must be at most {MAX_DELAY_REASON} characters"
+            )
+        index = self.route_index.get(robot_id, 0)
+        order = self._active.get(robot_id)
+        report = ProgressReport(
+            robot_id=robot_id,
+            order_id=None if order is None else order.order_id,
+            node_id=route[index],
+            route_index=index,
+            route_length=len(route),
+            eta_seconds=eta,
+            delay_reason=reason,
+            reported_at=float(t),
+        )
+        self.progress[robot_id] = report
+        detail = f"ETA {eta:.1f}s" if eta is not None else "no ETA"
+        if reason:
+            detail += f", delay: {reason}"
+        self._log(
+            t,
+            f"{robot_id} progress {index + 1}/{len(route)} at {route[index]} ({detail})",
+        )
+        return report
+
+    def robot_progress(self, robot_id: str) -> ProgressReport | None:
+        """Latest stored report for ``robot_id``, or ``None``."""
+        return self.progress.get(robot_id)
+
+    def progress_view(self, robot_id: str | None, now: float | None = None) -> dict[str, Any] | None:
+        """JSON view of a robot's latest report, with age and staleness."""
+        if robot_id is None:
+            return None
+        report = self.progress.get(robot_id)
+        if report is None:
+            return None
+        return report.snapshot(self._now(now), self.progress_stale_after)
+
+    def _now(self, now: float | None) -> float:
+        return self.last_t if now is None else float(now)
+
+    def queue_wait_estimate(self, now: float | None = None) -> dict[str, Any]:
+        """Lower bound on the wait for a queued order, from reported ETAs.
+
+        The bound is the longest fresh remaining time among robots that hold a
+        reservation or a charge task. It is a lower bound, not an arrival
+        estimate: a queued order has no assigned robot and no fixed route yet,
+        and a robot without a fresh report contributes nothing. Robots that
+        hold resources but have no usable report are listed so a caller can
+        see that the bound is incomplete."""
+        moment = self._now(now)
+        holders = (
+            set(self.node_owner.values())
+            | set(self.edge_owner.values())
+            | set(self.charge_tasks)
+        )
+        fresh: list[tuple[str, float]] = []
+        stale: list[str] = []
+        unreported: list[str] = []
+        for holder in sorted(holders):
+            report = self.progress.get(holder)
+            if report is None or report.eta_seconds is None:
+                unreported.append(holder)
+                continue
+            if moment - report.reported_at > self.progress_stale_after:
+                stale.append(holder)
+                continue
+            fresh.append((holder, report.eta_seconds))
+        return {
+            "estimate_seconds": (
+                None if not fresh else round(max(eta for _, eta in fresh), 3)
+            ),
+            "kind": "lower_bound",
+            "basis": (
+                "longest reported remaining time among robots that hold a "
+                "reservation or a charge task"
+            ),
+            "reporting_robots": [robot_id for robot_id, _ in fresh],
+            "stale_robots": stale,
+            "unreported_robots": unreported,
+        }
+
+    def order_snapshot(self, order: Order, now: float | None = None) -> dict[str, Any]:
+        """Order JSON plus live progress or a queue wait estimate.
+
+        ``progress`` is set for an IN_PROGRESS order with a report from its
+        robot. ``wait_estimate`` is set for a PENDING order. Both are ``None``
+        otherwise. Neither field is persisted: they describe live reports."""
+        data = order.snapshot()
+        data["progress"] = (
+            self.progress_view(order.robot_id, now)
+            if order.state is OrderState.IN_PROGRESS
+            else None
+        )
+        data["wait_estimate"] = (
+            self.queue_wait_estimate(now) if order.state is OrderState.PENDING else None
+        )
+        return data
 
     # ---- verification and connectivity --------------------------------
     def report_outcome(
@@ -736,6 +929,7 @@ class FleetCoordinator:
     MAX_EVENTS = 10_000
 
     def _log(self, t: float, message: str) -> None:
+        self.last_t = max(self.last_t, float(t))
         self.events.append(f"t={t:.2f} {message}")
         excess = len(self.events) - self.MAX_EVENTS
         if excess > 0:
@@ -790,6 +984,7 @@ class FleetCoordinator:
                         else False
                     ),
                     "held": robot_id in self.holds,
+                    "progress": self.progress_view(robot_id),
                 }
                 for robot_id, robot in sorted(self.robots.items())
             },

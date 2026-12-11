@@ -48,10 +48,10 @@ Docking and physical payload pick/drop remain explicit fail-closed stubs. The si
 - Whole-route reservation/queue coordinator, order lifecycle, idempotency, ambiguous-outcome verification, charging, and simulated store-and-forward behavior.
 - Deterministic software fleet simulation.
 - ROS fleet bridge and two-robot Gazebo/Nav2 bring-up check.
-- HTTP order API with optional bearer-token authentication, TLS, rate limiting, audit logging, and optional atomic JSON persistence.
+- HTTP order API with optional bearer-token authentication, TLS, rate limiting, audit logging, optional atomic JSON persistence, and a runtime-only robot progress/ETA report with a lower-bound queue wait estimate.
 - VDA 5050 v3 JSON/state builders and a thin pluggable MQTT gateway.
 
-**Remaining:** live VDA 5050 master interoperability; upstream RMF/LIF import validation; real WMS contract validation; production-grade persistence, authorization scopes and deployment hardening; multi-host throughput; richer horizon/action semantics; and physical fleet testing.
+**Remaining:** live VDA 5050 master interoperability; upstream RMF/LIF import validation; real WMS contract validation; operator cancellation and time-windowed reservations, both deferred (ADR-015; the progress/ETA report exists, but delay and ETA do not propagate into reservations); production-grade persistence, authorization scopes and deployment hardening; multi-host throughput; richer horizon/action semantics; and physical fleet testing.
 
 See [Facility and fleet layer](../architecture/FACILITY_AND_FLEET_LAYER.md).
 
