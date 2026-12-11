@@ -47,6 +47,9 @@ jobs:
       - name: E4 readiness record template
         run: python tools/site_pilot_readiness.py config/e4/site-pilot-template.yaml --validate-only
 
+      - name: Single-lane stall acceptance scenario (unit, simulated)
+        run: python tools/single_lane_stall.py --out generated/single_lane_stall_report.json
+
       - name: ROS interface and BT XML static checks
         run: python tools/check_interfaces.py
 

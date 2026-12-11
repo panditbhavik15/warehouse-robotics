@@ -74,6 +74,12 @@ the R05 §8 overlap-of-uncertainty-intervals rule with δ set from measured hard
 5. Digital-twin staging: simulation model → calibrated model → digital twin (synchronised state),
    per ISO 23247 vocabulary — "digital twin" is not used for unsynchronised models (R05 §3.14).
 
+## 7a. Acceptance scenarios
+
+Traffic-coordination acceptance scenarios under plan/reality drift are recorded in
+[ACCEPTANCE_SCENARIOS.md](ACCEPTANCE_SCENARIOS.md). SLS-1 (single-lane stall, issue #116) is implemented and
+run at unit level with mocked Nav2 goal futures (`evidence: simulated`); its Gazebo variant is **not run**.
+
 ## 8. Open items
 
 | ID | Item | Source |
