@@ -21,6 +21,7 @@ from launch.actions import (
     OpaqueFunction,
     RegisterEventHandler,
 )
+from launch.conditions import IfCondition
 from launch.event_handlers import OnProcessExit
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
@@ -172,6 +173,29 @@ def launch_setup(context, *args, **kwargs):
         delayed_ddc,
     ]
 
+    # Optional safety gate (issue #88). Off by default: no SafetyStatus
+    # publisher exists in simulation, so the fail-closed gate would hold the
+    # robot at zero velocity. When enabled, warehouse_sim.launch.py also turns
+    # the collision monitor off so the gate is the only publisher of the drive
+    # command topic.
+    actions.append(
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(
+                os.path.join(
+                    get_package_share_directory("valtoryn_bringup"),
+                    "launch",
+                    "safety_gate.launch.py",
+                )
+            ),
+            launch_arguments={
+                "cmd_vel_in": "/cmd_vel_smoothed",
+                "cmd_vel_out": "/diff_drive_controller/cmd_vel",
+                "use_sim_time": "True",
+            }.items(),
+            condition=IfCondition(LaunchConfiguration("safety_gate")),
+        )
+    )
+
     # Optional second robot (multi-robot fleet simulation). Its URDF is
     # generated with --namespace so all frames/topics are prefixed; its
     # gz_ros2_control plugin joins the amr02 namespace.
@@ -290,6 +314,11 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument("yaw", default_value="-1.570796", description="Spawn Yaw orientation (radians)"),
         DeclareLaunchArgument("urdf_path", default_value="", description="Path to generated URDF description"),
         DeclareLaunchArgument("controllers_file", default_value=default_controllers, description="Path to controllers YAML"),
+        DeclareLaunchArgument(
+            "safety_gate",
+            default_value="False",
+            description="Start the safety monitor and fail-closed velocity gate (needs a SafetyStatus source)",
+        ),
         DeclareLaunchArgument("second_robot", default_value="False", description="Spawn a second namespaced AMR"),
         DeclareLaunchArgument("robot2_urdf_path", default_value="", description="Path to namespaced URDF for robot 2"),
         DeclareLaunchArgument("robot2_x_pose", default_value="-7.0", description="Robot 2 spawn X"),

@@ -2,13 +2,18 @@
 """ROS 2 adapter for the safety-domain read-only interface.
 
 Subscribes to ``SafetyStatus`` messages (published by the safety-domain
-interface, HA-6) and republishes the motion verdict as ``std_msgs/Bool``
-on ``/safety_gate`` plus a ``diagnostic_updater``-style log line. This
-node is deliberately dumb: all policy lives in ``safety_gate.evaluate``.
+interface, HA-6) and publishes the motion verdict two ways:
 
-It never publishes into the safety domain and never commands motion —
-consumers (e.g. the fleet bridge) read the verdict and choose to stop
-requesting motion when it is DENY.
+- ``SafetyGateStatus`` on ``/safety_gate_status``: the three-way verdict
+  (ALLOW, ALLOW_DEGRADED, DENY), its name and reasons, and
+  ``motion_allowed`` (issue #88).
+- ``std_msgs/Bool`` on ``/safety_gate``: kept for existing consumers. It can
+  only say allowed or not allowed, so it cannot express ALLOW_DEGRADED.
+
+This node is deliberately dumb: all policy lives in ``safety_gate.evaluate``.
+It never publishes into the safety domain and never commands motion.
+``safety_gate_consumer`` consumes the status message and publishes zero
+velocity unless the verdict is fresh and not DENY.
 
 The adapter logic that does not need rclpy lives in :class:`SafetyMonitorCore`
 and :func:`message_age_seconds`, so it is unit-tested without ROS in
@@ -26,6 +31,7 @@ from .safety_gate import (
     evaluate,
     snapshot_from_msg,
     stamp_from_message_age,
+    verdict_code,
 )
 
 # Freshness bound for the safety-domain heartbeat.
@@ -79,7 +85,7 @@ def main() -> int:
         from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
         from std_msgs.msg import Bool
 
-        from valtoryn_interfaces.msg import SafetyStatus
+        from valtoryn_interfaces.msg import SafetyGateStatus, SafetyStatus
     except ImportError as exc:  # pragma: no cover - ROS not installed here
         raise SystemExit(
             "safety_monitor_node requires ROS 2 (rclpy, std_msgs, "
@@ -105,6 +111,9 @@ def main() -> int:
                 SafetyStatus, "/safety_status", self._on_status, qos
             )
             self._pub = self.create_publisher(Bool, "/safety_gate", 10)
+            self._status_pub = self.create_publisher(
+                SafetyGateStatus, "/safety_gate_status", 10
+            )
             self.create_timer(0.05, self._tick)
 
         def _on_status(self, msg: SafetyStatus) -> None:
@@ -117,9 +126,17 @@ def main() -> int:
         def _tick(self) -> None:
             # If no message has ever arrived, the snapshot stays None -> DENY.
             result = self._core.gate(time.monotonic())
+            allowed = result.verdict in (Verdict.ALLOW, Verdict.ALLOW_DEGRADED)
             msg = Bool()
-            msg.data = result.verdict in (Verdict.ALLOW, Verdict.ALLOW_DEGRADED)
+            msg.data = allowed
             self._pub.publish(msg)
+            status = SafetyGateStatus()
+            status.stamp = self.get_clock().now().to_msg()
+            status.verdict = verdict_code(result.verdict)
+            status.verdict_name = result.verdict.value
+            status.reasons = list(result.reasons)
+            status.motion_allowed = allowed
+            self._status_pub.publish(status)
             if result.verdict == Verdict.DENY:
                 self.get_logger().warn(
                     f"safety gate DENY: {','.join(result.reasons)}",

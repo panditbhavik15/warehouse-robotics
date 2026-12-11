@@ -59,6 +59,8 @@ def run_stage_build() -> bool:
         "valtoryn_diff_drive",
         "valtoryn_lifecycle",
         "valtoryn_task_bt",
+        # valtoryn_bringup launches the safety gate, so it needs this package.
+        "valtoryn_safety",
         "valtoryn_bringup",
         "--event-handlers", "console_direct+",
     ]

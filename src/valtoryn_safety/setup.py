@@ -15,6 +15,7 @@ setup(
     entry_points={
         "console_scripts": [
             "valtoryn-safety-monitor = valtoryn_safety.safety_monitor_node:main",
+            "valtoryn-safety-gate = valtoryn_safety.safety_gate_consumer_node:main",
         ],
     },
     zip_safe=True,

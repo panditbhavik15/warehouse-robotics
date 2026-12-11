@@ -17,6 +17,7 @@
   <depend>robot_state_publisher</depend>
   <depend>controller_manager</depend>
   <depend>diff_drive_controller</depend>
+  <exec_depend>valtoryn_safety</exec_depend>
   <depend>joint_state_broadcaster</depend>
   <depend>ros_gz_sim</depend>
   <depend>ros_gz_bridge</depend>

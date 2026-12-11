@@ -49,6 +49,9 @@ KNOWN_EXTERNAL_TYPES = {
 }
 
 FIELD_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+# Constants are conventionally uppercase (e.g. ``uint8 DENY=2``); only fields
+# must start with a lowercase letter.
+CONSTANT_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 
 
 def validate_field(line: str, line_no: int, local_types: set[str], path: Path) -> str | None:
@@ -64,6 +67,9 @@ def validate_field(line: str, line_no: int, local_types: set[str], path: Path) -
         if len(lhs) != 2:
             return f"{path.name}:{line_no}: invalid constant declaration '{line.strip()}'"
         type_str, name_str = lhs
+        if not CONSTANT_NAME_RE.match(name_str):
+            return f"{path.name}:{line_no}: invalid constant identifier '{name_str}'"
+        return None
     else:
         parts = code_part.split()
         if len(parts) < 2:
