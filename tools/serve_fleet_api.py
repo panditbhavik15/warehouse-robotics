@@ -96,6 +96,21 @@ def main(argv: list[str] | None = None) -> int:
         help="persist rate-limit buckets to this JSON file (requires --rate-limit)",
     )
     parser.add_argument(
+        "--rate-limit-per-token",
+        type=float,
+        default=None,
+        help="max requests/second per bearer token, checked after auth; "
+        "omit to disable",
+    )
+    parser.add_argument(
+        "--trusted-proxy",
+        action="append",
+        default=[],
+        metavar="ADDR[/CIDR]",
+        help="peer address or CIDR allowed to set the client identity "
+        "with X-Forwarded-For (repeatable)",
+    )
+    parser.add_argument(
         "--audit-log",
         type=Path,
         default=None,
@@ -175,9 +190,11 @@ def main(argv: list[str] | None = None) -> int:
             rate_limit=args.rate_limit,
             rate_limit_path=args.rate_limit_file,
             audit_log_path=args.audit_log,
+            rate_limit_per_token=args.rate_limit_per_token,
+            trusted_proxies=args.trusted_proxy,
         )
-    except OSError as exc:
-        print(f"ERROR: cannot bind {args.host}:{args.port}: {exc}", file=sys.stderr)
+    except (OSError, ValueError) as exc:
+        print(f"ERROR: cannot start {args.host}:{args.port}: {exc}", file=sys.stderr)
         return 1
 
     if args.self_check:

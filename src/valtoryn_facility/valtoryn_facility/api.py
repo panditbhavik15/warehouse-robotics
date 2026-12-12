@@ -69,7 +69,9 @@ and live-master interoperability remain unverified.
 from __future__ import annotations
 
 import functools
+import hashlib
 import hmac
+import ipaddress
 import json
 import math
 import os
@@ -91,6 +93,25 @@ from .state_io import coordinator_from_dict, coordinator_to_dict, save_state
 
 API_PREFIX = "/api/v1"
 API_VERSION = "v1"
+
+
+def parse_trusted_proxies(values) -> tuple:
+    """Parse proxy addresses or CIDR blocks, fail closed on anything invalid.
+
+    A typo in a trusted-proxy list silently disabling the trust check (or
+    silently enabling it) would be worse than refusing to start, so an
+    unparseable value raises ``ValueError``.
+    """
+    networks = []
+    for value in values:
+        text = str(value).strip()
+        if not text:
+            continue
+        try:
+            networks.append(ipaddress.ip_network(text, strict=False))
+        except ValueError as exc:
+            raise ValueError(f"invalid trusted proxy {text!r}: {exc}") from exc
+    return tuple(networks)
 MAX_BODY_BYTES = 1 << 20
 # Client-chosen order ids appear in URL paths, logs and state files, so they are
 # restricted to a conservative, URL-safe alphabet.
@@ -769,20 +790,56 @@ class FleetApiHandler(BaseHTTPRequestHandler):
     def auth_token(self) -> str | None:
         return getattr(self.server, "auth_token", None)  # type: ignore[attr-defined]
 
+    def _presented_token(self) -> str:
+        header = self.headers.get("Authorization", "")
+        prefix = "Bearer "
+        return header[len(prefix):] if header.startswith(prefix) else ""
+
+    def _client_address(self) -> str:
+        """Rate-limit identity: the peer, or the address a trusted proxy reports.
+
+        ``X-Forwarded-For`` is client controlled, so it is read only when the
+        direct peer is in the server's trusted-proxy list, and only its
+        rightmost entry (the address the innermost proxy actually saw) is used.
+        """
+        peer = self.client_address[0]
+        if not self.server.peer_is_trusted(peer):  # type: ignore[attr-defined]
+            return peer
+        forwarded = self.headers.get("X-Forwarded-For", "")
+        hops = [hop.strip() for hop in forwarded.split(",") if hop.strip()]
+        return hops[-1] if hops else peer
+
     def _rate_limited(self) -> bool:
         limit = getattr(self.server, "rate_limit", None)
         if limit is None:
             return False
-        now = time.monotonic()
-        key = self.client_address[0]
-        with self.server._buckets_lock:  # type: ignore[attr-defined]
-            tokens, last = self.server._buckets.get(key, (float(limit), now))  # type: ignore[attr-defined]
-            tokens = min(float(limit), tokens + (now - last) * float(limit))
-            limited = tokens < 1.0
-            self.server._buckets[key] = (tokens if limited else tokens - 1.0, now)  # type: ignore[attr-defined]
-            self.server._evict_buckets(now)  # type: ignore[attr-defined]
-            self.server._flush_buckets(now)  # type: ignore[attr-defined]
-            return limited
+        return self.server.consume_bucket(  # type: ignore[attr-defined]
+            self.server._buckets,  # type: ignore[attr-defined]
+            self._client_address(),
+            float(limit),
+            time.monotonic(),
+        )
+
+    def _token_rate_limited(self) -> bool:
+        """Per-token limit, checked after authentication.
+
+        A shared address (proxy, NAT) or one noisy credential must not exhaust
+        every caller's budget. The bucket key is a hash prefix, so no bearer
+        token is kept in memory as a dictionary key or written to the state.
+        """
+        limit = getattr(self.server, "rate_limit_per_token", None)
+        token = self._presented_token()
+        if limit is None or not token:
+            return False
+        fingerprint = hashlib.sha256(
+            token.encode("utf-8", "surrogateescape")
+        ).hexdigest()[:16]
+        return self.server.consume_bucket(  # type: ignore[attr-defined]
+            self.server._token_buckets,  # type: ignore[attr-defined]
+            f"token:{fingerprint}",
+            float(limit),
+            time.monotonic(),
+        )
 
     def _audit(self, status: int) -> None:
         """Append one JSON line per request to the audit log, if configured.
@@ -938,6 +995,18 @@ class FleetApiHandler(BaseHTTPRequestHandler):
                     }
                 },
                 headers={"WWW-Authenticate": "Bearer"},
+            )
+            return
+        if self._token_rate_limited():
+            self._send(
+                429,
+                {
+                    "error": {
+                        "code": "RATE_LIMITED",
+                        "detail": "too many requests for this token; retry later",
+                    }
+                },
+                headers={"Retry-After": "1"},
             )
             return
         path = urlparse(self.path).path
@@ -1158,6 +1227,8 @@ class FleetApiServer(ThreadingHTTPServer):
         log: Callable[[str], None] | None = None,
         auth_token: str | None = None,
         rate_limit: float | None = None,
+        rate_limit_per_token: float | None = None,
+        trusted_proxies=None,
     ) -> None:
         self.service = service
         self.log = log
@@ -1165,11 +1236,18 @@ class FleetApiServer(ThreadingHTTPServer):
         # Token bucket per client address: ``rate_limit`` requests/second.
         # None disables limiting (development default).
         self.rate_limit = rate_limit
+        # Second bucket per authenticated token, so a shared address or one
+        # noisy credential cannot exhaust every caller's budget.
+        self.rate_limit_per_token = rate_limit_per_token
+        # Only these peers may set the client identity with X-Forwarded-For.
+        self.trusted_proxies = parse_trusted_proxies(trusted_proxies or ())
         self._buckets: dict[str, tuple[float, float]] = {}
+        self._token_buckets: dict[str, tuple[float, float]] = {}
         self._buckets_lock = threading.Lock()
         self._bucket_path = None
         self._bucket_flush_at = 0.0
         self._bucket_evict_at = 0.0
+        self._token_evict_at = 0.0
         self.audit_log_path = None
         self._audit_lock = threading.Lock()
         self.ssl_context: ssl.SSLContext | None = None
@@ -1195,32 +1273,68 @@ class FleetApiServer(ThreadingHTTPServer):
             return
         super().handle_error(request, client_address)
 
+    def peer_is_trusted(self, peer: str) -> bool:
+        """True when ``peer`` is one of the configured proxy addresses."""
+        if not self.trusted_proxies:
+            return False
+        try:
+            address = ipaddress.ip_address(peer)
+        except ValueError:
+            return False
+        return any(address in network for network in self.trusted_proxies)
+
+    def consume_bucket(
+        self,
+        buckets: dict[str, tuple[float, float]],
+        key: str,
+        limit: float,
+        now: float,
+    ) -> bool:
+        """Spend one token from ``key``; return True when the bucket is empty."""
+        with self._buckets_lock:
+            tokens, last = buckets.get(key, (limit, now))
+            tokens = min(limit, tokens + (now - last) * limit)
+            limited = tokens < 1.0
+            buckets[key] = (tokens if limited else tokens - 1.0, now)
+            self._evict_buckets(now, buckets=buckets, limit=limit)
+            if buckets is self._buckets:
+                self._flush_buckets(now)
+            return limited
+
     # Rate-limit buckets: an entry whose bucket has refilled to full carries no
     # information, so it can be dropped; the table is also capped so many
     # distinct source addresses (e.g. IPv6) cannot grow memory without bound.
     MAX_BUCKETS = 10_000
     BUCKET_EVICT_INTERVAL = 60.0
 
-    def _evict_buckets(self, now: float) -> None:
+    def _evict_buckets(
+        self,
+        now: float,
+        buckets: dict[str, tuple[float, float]] | None = None,
+        limit: float | None = None,
+    ) -> None:
         """Drop refilled (and, over the cap, the oldest) buckets. Caller holds the lock."""
-        limit = float(self.rate_limit or 0.0)
+        buckets = self._buckets if buckets is None else buckets
+        limit = float(self.rate_limit or 0.0) if limit is None else limit
         if limit <= 0:
             return
-        if len(self._buckets) <= self.MAX_BUCKETS and (
-            now - self._bucket_evict_at < self.BUCKET_EVICT_INTERVAL
+        token_buckets = buckets is self._token_buckets
+        stamp = "_token_evict_at" if token_buckets else "_bucket_evict_at"
+        if len(buckets) <= self.MAX_BUCKETS and (
+            now - getattr(self, stamp) < self.BUCKET_EVICT_INTERVAL
         ):
             return
-        self._bucket_evict_at = now
+        setattr(self, stamp, now)
         for key in [
             k
-            for k, (tokens, last) in self._buckets.items()
+            for k, (tokens, last) in buckets.items()
             if tokens + (now - last) * limit >= limit
         ]:
-            del self._buckets[key]
-        if len(self._buckets) > self.MAX_BUCKETS:
-            oldest_first = sorted(self._buckets.items(), key=lambda kv: kv[1][1])
-            for key, _value in oldest_first[: len(self._buckets) - self.MAX_BUCKETS]:
-                del self._buckets[key]
+            del buckets[key]
+        if len(buckets) > self.MAX_BUCKETS:
+            oldest_first = sorted(buckets.items(), key=lambda kv: kv[1][1])
+            for key, _value in oldest_first[: len(buckets) - self.MAX_BUCKETS]:
+                del buckets[key]
 
     def load_rate_buckets(self, path: str | Path) -> None:
         """Restore persisted rate-limit buckets (best effort).
@@ -1289,6 +1403,8 @@ def make_server(
     rate_limit: float | None = None,
     rate_limit_path: str | Path | None = None,
     audit_log_path: str | Path | None = None,
+    rate_limit_per_token: float | None = None,
+    trusted_proxies=None,
 ) -> FleetApiServer:
     """Bind a server without serving; call ``serve_forever()`` (or a thread).
 
@@ -1296,9 +1412,19 @@ def make_server(
     ``/api/v1/health``. ``certfile``/``keyfile`` wrap the listening socket
     in TLS (both must be given together). ``rate_limit`` (requests/second
     per client) enables a token-bucket limiter returning HTTP 429.
+    ``rate_limit_per_token`` adds a second bucket per bearer token, checked
+    after authentication. ``trusted_proxies`` lists proxy addresses or CIDR
+    blocks whose ``X-Forwarded-For`` header sets the client identity; any
+    other peer cannot change its own bucket key with that header.
     """
     server = FleetApiServer(
-        (host, port), service, log, auth_token=auth_token, rate_limit=rate_limit
+        (host, port),
+        service,
+        log,
+        auth_token=auth_token,
+        rate_limit=rate_limit,
+        rate_limit_per_token=rate_limit_per_token,
+        trusted_proxies=trusted_proxies,
     )
     if rate_limit_path is not None:
         server._bucket_path = Path(rate_limit_path)
