@@ -121,7 +121,7 @@ The `/api/v1` surface includes:
 | `POST /robots/{id}/connectivity` | Connectivity-loss/reconnect callback |
 | `GET /snapshot` | Coordinator snapshot |
 
-The service enforces an idempotency key, validates request fields and facility nodes, and reports dispatch denials through order state. Optional hardening includes bearer-token authentication, TLS, per-client token-bucket rate limiting and audit logging.
+The service enforces an idempotency key, validates request fields and facility nodes, and reports dispatch denials through order state. Optional hardening includes bearer-token authentication with named credentials and per-route scopes (`wms`, `operator`, `gateway:<robot_id>`, `admin`), TLS, per-client token-bucket rate limiting and audit logging that records the credential name. A valid credential without the route's scope gets HTTP 403; the single-token mode remains as an admin credential.
 
 Optional `state_path` persistence serializes the coordinator into one versioned JSON document with a checksum and atomic file replacement. It preserves orders, reservations, routes, robot states, charging tasks, offline reconciliation and events across a service restart. Progress/ETA reports are runtime-only and are not persisted; after a restart they are absent until a robot reports again. It is not a transactional database: there is no replication, multi-writer coordination, database migration framework, or production backup strategy.
 

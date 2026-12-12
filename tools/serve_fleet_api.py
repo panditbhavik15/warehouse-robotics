@@ -47,6 +47,7 @@ from valtoryn_facility.api import (  # noqa: E402
     API_PREFIX,
     FleetApiServer,
     OrderService,
+    load_credentials_file,
     make_server,
     stderr_log,
 )
@@ -80,6 +81,13 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         default=None,
         help="file containing the bearer token (first line, whitespace-trimmed)",
+    )
+    parser.add_argument(
+        "--credentials-file",
+        type=Path,
+        default=None,
+        help="JSON file of named credentials and scopes "
+        '({"credentials": [{"name", "token", "scopes"}]}); replaces --token',
     )
     parser.add_argument("--cert", type=Path, default=None, help="TLS certificate file")
     parser.add_argument("--key", type=Path, default=None, help="TLS private key file")
@@ -141,6 +149,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.token and args.token_file:
         print("ERROR: use either --token or --token-file, not both", file=sys.stderr)
         return 1
+    credentials = None
+    if args.credentials_file is not None:
+        if token is not None:
+            print(
+                "ERROR: use either --credentials-file or a single bearer token, not both",
+                file=sys.stderr,
+            )
+            return 1
+        try:
+            credentials = load_credentials_file(args.credentials_file)
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
     if (args.cert is None) != (args.key is None):
         print("ERROR: --cert and --key must be given together", file=sys.stderr)
         return 1
@@ -175,6 +196,7 @@ def main(argv: list[str] | None = None) -> int:
             rate_limit=args.rate_limit,
             rate_limit_path=args.rate_limit_file,
             audit_log_path=args.audit_log,
+            credentials=credentials,
         )
     except OSError as exc:
         print(f"ERROR: cannot bind {args.host}:{args.port}: {exc}", file=sys.stderr)
@@ -188,7 +210,12 @@ def main(argv: list[str] | None = None) -> int:
     print(f"robots   : {', '.join(sorted(coordinator.robots))}")
     scheme = "https" if args.cert else "http"
     print(f"listening: {scheme}://{host}:{port}{API_PREFIX}")
-    if token:
+    if credentials:
+        described = ", ".join(
+            f"{c.name} ({' '.join(sorted(c.scopes))})" for c in credentials
+        )
+        print(f"auth     : credentials {described} (except /health)")
+    elif token:
         print("auth     : bearer token required (except /health)")
     if args.cert:
         print(f"tls      : {args.cert} / {args.key}")

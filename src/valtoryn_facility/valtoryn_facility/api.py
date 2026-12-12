@@ -55,9 +55,11 @@ Contract (all under ``/api/v1``):
 Status: implemented software prototype (unit-tested offline over real HTTP on
 loopback). Optional bearer-token authentication, TLS, per-client rate limiting,
 audit logging and restart-safe single-file JSON persistence are available via
-``make_server``/``serve_fleet_api``. It is **not** a production service and
-makes no WMS interoperability claim: there is no authorization-scope model,
-distributed/transactional database, clock synchronization or WMS adapter.
+``make_server``/``serve_fleet_api``. Named credentials carry scopes (``wms``,
+``operator``, ``gateway:<robot_id>``, ``admin``) and each request is audited
+with its credential name. It is **not** a production service and makes no WMS
+interoperability claim: there is no distributed/transactional database, clock
+synchronization or WMS adapter.
 Progress reports are runtime-only: they are stored per robot, are not
 persisted and are dropped when the route ends. ``GET /orders/{id}`` shows the
 report of an in-progress order's robot as ``progress``, and a lower-bound
@@ -79,6 +81,7 @@ import sys
 import threading
 import time
 import uuid
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
@@ -96,6 +99,122 @@ MAX_BODY_BYTES = 1 << 20
 # restricted to a conservative, URL-safe alphabet.
 ORDER_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
 ROBOT_NOT_FOUND = "ROBOT_NOT_FOUND"
+
+# Authorization scopes (issue #52). ``admin`` grants every scope; ``wms`` covers
+# order intake and dispatch; ``operator`` covers human interventions; and
+# ``gateway:<robot_id>`` lets one robot report only its own callbacks.
+ADMIN_SCOPE = "admin"
+WMS_SCOPE = "wms"
+OPERATOR_SCOPE = "operator"
+GATEWAY_SCOPE_PREFIX = "gateway:"
+
+
+@dataclass(frozen=True)
+class Credential:
+    """One bearer-token holder: an audit name and the scopes it may use."""
+
+    name: str
+    token: str
+    scopes: frozenset = frozenset({ADMIN_SCOPE})
+
+    def allows(self, *required: str) -> bool:
+        """True when the credential satisfies at least one required scope."""
+        if not required:
+            return True
+        return ADMIN_SCOPE in self.scopes or any(r in self.scopes for r in required)
+
+
+def normalize_scopes(values) -> frozenset:
+    """Validate and normalise a scope list, fail closed on unknown values."""
+    scopes = set()
+    for value in values:
+        scope = str(value).strip()
+        if scope in (ADMIN_SCOPE, WMS_SCOPE, OPERATOR_SCOPE):
+            scopes.add(scope)
+        elif scope.startswith(GATEWAY_SCOPE_PREFIX) and len(scope) > len(GATEWAY_SCOPE_PREFIX):
+            scopes.add(scope)
+        else:
+            raise ValueError(f"unknown authorization scope {scope!r}")
+    if not scopes:
+        raise ValueError("a credential needs at least one scope")
+    return frozenset(scopes)
+
+
+def validate_credentials(credentials) -> tuple:
+    """Check a credential set: unique names, unique tokens, valid scopes."""
+    checked = []
+    names, tokens = set(), set()
+    for credential in credentials:
+        name = str(credential.name).strip()
+        token = str(credential.token)
+        if not name:
+            raise ValueError("a credential needs a non-empty name")
+        if not token:
+            raise ValueError(f"credential {name!r} has an empty token")
+        if name in names:
+            raise ValueError(f"duplicate credential name {name!r}")
+        if token in tokens:
+            raise ValueError(f"credential {name!r} reuses another credential's token")
+        names.add(name)
+        tokens.add(token)
+        checked.append(
+            Credential(name=name, token=token, scopes=normalize_scopes(credential.scopes))
+        )
+    if not checked:
+        raise ValueError("at least one credential is required")
+    return tuple(checked)
+
+
+def load_credentials_file(path) -> tuple:
+    """Load credentials from JSON: ``{"credentials": [{name, token, scopes}]}``."""
+    try:
+        document = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"cannot read credentials file {path}: {exc}") from exc
+    entries = document.get("credentials") if isinstance(document, dict) else None
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("credentials file needs a non-empty 'credentials' list")
+    loaded = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError("each credential must be an object")
+        if not isinstance(entry.get("scopes"), list):
+            raise ValueError("each credential needs a 'scopes' list")
+        loaded.append(
+            Credential(
+                name=entry.get("name", ""),
+                token=entry.get("token", ""),
+                scopes=frozenset(str(s) for s in entry["scopes"]),
+            )
+        )
+    return validate_credentials(loaded)
+
+
+# Scope required per route. Robot callbacks are resolved from the path.
+ROUTE_SCOPES = {
+    "post_order": (WMS_SCOPE,),
+    "post_dispatch": (WMS_SCOPE,),
+    "post_outcome": (WMS_SCOPE, OPERATOR_SCOPE),
+    "post_verification": (WMS_SCOPE, OPERATOR_SCOPE),
+    "post_clear_hold": (OPERATOR_SCOPE,),
+}
+ROBOT_GATEWAY_ROUTES = {
+    "post_position",
+    "post_progress",
+    "post_completed",
+    "post_connectivity",
+    "post_telemetry",
+}
+
+
+def required_scopes(route: str, robot_id: str | None) -> tuple[str, ...]:
+    """Return the scopes that allow ``route``, using the path's robot id."""
+    gateway = f"{GATEWAY_SCOPE_PREFIX}{robot_id}" if robot_id else GATEWAY_SCOPE_PREFIX
+    if route in ROBOT_GATEWAY_ROUTES:
+        return (gateway,)
+    if route == "post_clear_hold":
+        return (OPERATOR_SCOPE, gateway)
+    return ROUTE_SCOPES.get(route, ())
 ORDER_NOT_FOUND = "ORDER_NOT_FOUND"
 
 
@@ -787,9 +906,10 @@ class FleetApiHandler(BaseHTTPRequestHandler):
     def _audit(self, status: int) -> None:
         """Append one JSON line per request to the audit log, if configured.
 
-        Every outcome is recorded (2xx, 4xx, 401, 429, 5xx) with the
-        authentication result and a request id, so failed authentication and
-        rate limiting leave a trace. The query string is not logged."""
+        Every outcome is recorded (2xx, 4xx, 401, 403, 429, 5xx) with the
+        authentication result, the credential name and a request id, so failed
+        authentication, refused scopes and rate limiting leave a trace. The
+        query string and the token itself are never logged."""
         path = getattr(self.server, "audit_log_path", None)
         if path is None:
             return
@@ -801,6 +921,7 @@ class FleetApiHandler(BaseHTTPRequestHandler):
             "path": urlparse(self.path).path,
             "status": status,
             "auth": getattr(self, "_auth_state", "unknown"),
+            "credential": getattr(getattr(self, "_credential", None), "name", ""),
         }
         try:
             with self.server._audit_lock:  # type: ignore[attr-defined]
@@ -810,24 +931,29 @@ class FleetApiHandler(BaseHTTPRequestHandler):
             pass
 
     def _authenticated(self) -> bool:
-        token = self.auth_token
-        if token is None:
+        credentials = getattr(self.server, "credentials", ())  # type: ignore[attr-defined]
+        if not credentials:
             self._auth_state = "disabled"
+            self._credential = None
             return True
         path = urlparse(self.path).path
         if path.rstrip("/") == f"{API_PREFIX}/health":
             self._auth_state = "exempt"
+            self._credential = None
             return True  # liveness stays open for load balancers/probes
         header = self.headers.get("Authorization", "")
-        expected = f"Bearer {token}"
         # Compare bytes: hmac.compare_digest raises TypeError for str operands
         # containing non-ASCII characters, which a client controls.
-        ok = hmac.compare_digest(
-            header.encode("utf-8", "surrogateescape"),
-            expected.encode("utf-8", "surrogateescape"),
-        )
-        self._auth_state = "ok" if ok else "denied"
-        return ok
+        presented = header.encode("utf-8", "surrogateescape")
+        self._credential = None
+        for credential in credentials:
+            expected = f"Bearer {credential.token}".encode("utf-8", "surrogateescape")
+            if hmac.compare_digest(presented, expected):
+                self._credential = credential
+                self._auth_state = "ok"
+                return True
+        self._auth_state = "denied"
+        return False
 
     # ---- plumbing -----------------------------------------------------
     def log_message(self, format: str, *args: Any) -> None:
@@ -916,6 +1042,7 @@ class FleetApiHandler(BaseHTTPRequestHandler):
         self._body_read = False  # per-request (handler is reused on keep-alive)
         self._request_id = uuid.uuid4().hex[:16]
         self._auth_state = "none"
+        self._credential = None
         if self._rate_limited():
             self._send(
                 429,
@@ -954,6 +1081,27 @@ class FleetApiHandler(BaseHTTPRequestHandler):
             if route_method != method:
                 allowed.append(route_method)
                 continue
+            robot_id = match.groupdict().get("robot_id")
+            needed = required_scopes(name, robot_id)
+            credential = getattr(self, "_credential", None)
+            if (
+                self._auth_state == "ok"
+                and credential is not None
+                and not credential.allows(*needed)
+            ):
+                # Authenticated but not allowed: 403, not 401, because the
+                # token is valid and repeating the request will not help.
+                self._send(
+                    403,
+                    {
+                        "error": {
+                            "code": "FORBIDDEN",
+                            "detail": "credential lacks a required scope: "
+                            + (" or ".join(needed) if needed else "none"),
+                        }
+                    },
+                )
+                return
             try:
                 body = self._read_json() if method in ("POST", "PUT", "PATCH") else {}
                 handler = getattr(self, name)
@@ -1158,10 +1306,21 @@ class FleetApiServer(ThreadingHTTPServer):
         log: Callable[[str], None] | None = None,
         auth_token: str | None = None,
         rate_limit: float | None = None,
+        credentials=None,
     ) -> None:
         self.service = service
         self.log = log
         self.auth_token = auth_token
+        # Authorization (issue #52): an explicit credential set, or the single
+        # legacy token as an admin credential so existing deployments still work.
+        if credentials:
+            self.credentials = validate_credentials(credentials)
+        elif auth_token is not None:
+            self.credentials = (
+                Credential(name="legacy", token=auth_token, scopes=frozenset({ADMIN_SCOPE})),
+            )
+        else:
+            self.credentials = ()
         # Token bucket per client address: ``rate_limit`` requests/second.
         # None disables limiting (development default).
         self.rate_limit = rate_limit
@@ -1289,16 +1448,25 @@ def make_server(
     rate_limit: float | None = None,
     rate_limit_path: str | Path | None = None,
     audit_log_path: str | Path | None = None,
+    credentials=None,
 ) -> FleetApiServer:
     """Bind a server without serving; call ``serve_forever()`` (or a thread).
 
     ``auth_token`` enables bearer-token auth on every route except
-    ``/api/v1/health``. ``certfile``/``keyfile`` wrap the listening socket
-    in TLS (both must be given together). ``rate_limit`` (requests/second
-    per client) enables a token-bucket limiter returning HTTP 429.
+    ``/api/v1/health``. ``credentials`` replaces that single token with named
+    credentials and scopes (``wms``, ``operator``, ``gateway:<robot_id>``, or
+    ``admin``); a valid credential without the route's scope gets HTTP 403.
+    ``certfile``/``keyfile`` wrap the listening socket in TLS (both must be
+    given together). ``rate_limit`` (requests/second per client) enables a
+    token-bucket limiter returning HTTP 429.
     """
     server = FleetApiServer(
-        (host, port), service, log, auth_token=auth_token, rate_limit=rate_limit
+        (host, port),
+        service,
+        log,
+        auth_token=auth_token,
+        rate_limit=rate_limit,
+        credentials=credentials,
     )
     if rate_limit_path is not None:
         server._bucket_path = Path(rate_limit_path)
