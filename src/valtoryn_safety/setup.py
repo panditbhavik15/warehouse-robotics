@@ -16,6 +16,7 @@ setup(
         "console_scripts": [
             "valtoryn-safety-monitor = valtoryn_safety.safety_monitor_node:main",
             "valtoryn-safety-gate = valtoryn_safety.safety_gate_consumer_node:main",
+            "valtoryn-sim-safety-status = valtoryn_safety.sim_safety_status_node:main",
         ],
     },
     zip_safe=True,

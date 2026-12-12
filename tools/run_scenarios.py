@@ -18,6 +18,11 @@ Records results to generated/scenario_report.json.
 
 Usage:
   python3 tools/run_scenarios.py [--runs N] [--timeout SEC] [--preflight]
+                                  [--safety-gate]
+
+``--safety-gate`` launches the safety monitor and the fail-closed velocity
+gate in front of the drive command topic, fed by the labelled simulated
+``SafetyStatus`` source. It checks that the scenarios still pass on that path.
 """
 from __future__ import annotations
 
@@ -145,7 +150,11 @@ def reset_robot_pose(
 
 
 def start_simulation(
-    setup_file: Path, urdf_file: Path, sim_log: Path, append_log: bool = False
+    setup_file: Path,
+    urdf_file: Path,
+    sim_log: Path,
+    append_log: bool = False,
+    safety_gate: bool = False,
 ) -> tuple[subprocess.Popen | None, bool]:
     """Start Gazebo Harmonic and Nav2 simulation stack and wait for action server."""
     print("Starting Gazebo Harmonic & Nav2 warehouse simulation stack...")
@@ -154,6 +163,9 @@ def start_simulation(
         f"ros2 launch valtoryn_bringup warehouse_sim.launch.py "
         f"headless:=True urdf_path:={urdf_file}"
     )
+    if safety_gate:
+        print("Safety gate ON: monitor, fail-closed velocity gate, simulated status source.")
+        launch_cmd += " safety_gate:=True"
     sim_log_f = open(sim_log, "a" if append_log else "w", encoding="utf-8")
 
     kwargs = {}
@@ -231,7 +243,24 @@ def stop_simulation(sim_proc: subprocess.Popen | None):
     time.sleep(1.5)
 
 
-def run_scenarios(runs: int = 3, timeout_sec: int = 480) -> tuple[int, bool]:
+def simulation_is_ready(setup_file: Path) -> bool:
+    """Return True only when a live Nav2 stack answers on the ROS graph.
+
+    ``ros2 action list`` can still show endpoints from a stack that was stopped
+    a moment ago, because the ROS discovery cache keeps them for a while. Ask
+    the lifecycle node itself, with a timeout, so a stale entry never makes the
+    suite skip its own simulation launch.
+    """
+    lc_check = subprocess.run(
+        ["bash", "-c", f"source {setup_file} && timeout 10 ros2 lifecycle get /bt_navigator"],
+        capture_output=True, text=True,
+    )
+    return "active" in lc_check.stdout.lower()
+
+
+def run_scenarios(
+    runs: int = 3, timeout_sec: int = 480, safety_gate: bool = False
+) -> tuple[int, bool]:
     """Execute scenario verification suite and return (exit_code, passed)."""
     print(f"\n[2/4] Executing {runs} run(s) of warehouse navigation scenarios...")
     setup_file = ROOT / "install" / "setup.bash"
@@ -247,12 +276,16 @@ def run_scenarios(runs: int = 3, timeout_sec: int = 480) -> tuple[int, bool]:
     urdf_file = gen_dir / "ref-amr-diff-v1_gazebo.urdf"
     metrics_file = gen_dir / "scenario_metrics.json"
 
-    # Check if simulation is already running externally
+    # Reuse an external simulation only when it is still alive and active
     check_act = subprocess.run(
         ["bash", "-c", f"source {setup_file} && ros2 action list"],
         capture_output=True, text=True,
     )
-    sim_already_running = "/navigate_to_pose" in check_act.stdout
+    action_listed = "/navigate_to_pose" in check_act.stdout
+    sim_already_running = action_listed and simulation_is_ready(setup_file)
+    if action_listed and not sim_already_running:
+        print("Found stale Nav2 endpoints from an earlier stack; clearing them and starting a fresh simulation.")
+        stop_simulation(None)
 
     scenarios = [
         {"id": "scenario_1_straight_aisle", "name": "Straight Corridor Navigation", "target": [-7.0, 0.0, -1.57]},
@@ -271,10 +304,15 @@ def run_scenarios(runs: int = 3, timeout_sec: int = 480) -> tuple[int, bool]:
     for r in range(1, runs + 1):
         if runs > 1:
             print(f"\n--- Repetition {r}/{runs} ---")
+        if safety_gate:
+            print("Safety gate: ON (simulated safety status source)")
 
         sim_proc = None
         if not sim_already_running:
-            sim_proc, sim_ok = start_simulation(setup_file, urdf_file, sim_log, append_log=(r > 1))
+            sim_proc, sim_ok = start_simulation(
+                setup_file, urdf_file, sim_log,
+                append_log=(r > 1), safety_gate=safety_gate,
+            )
             if not sim_ok:
                 all_runs_passed = False
                 continue
@@ -393,6 +431,7 @@ def run_scenarios(runs: int = 3, timeout_sec: int = 480) -> tuple[int, bool]:
         "scenarios_passed": all_runs_passed and (total_tests_executed > 0),
         "total_tests_executed": total_tests_executed,
         "runs": runs,
+        "safety_gate": safety_gate,
         "mean_duration_seconds": round(avg_duration, 2),
         "std_duration_seconds": round(std_duration, 2),
         "scenarios": scenario_reports,
@@ -423,6 +462,14 @@ def main() -> int:
     parser.add_argument("--runs", type=int, default=3, help="Number of repetitions per scenario (default: 3)")
     parser.add_argument("--timeout", type=int, default=480, help="Max test duration in seconds (default: 480)")
     parser.add_argument("--preflight", action="store_true", help="Check prerequisites only")
+    parser.add_argument(
+        "--safety-gate",
+        action="store_true",
+        help=(
+            "Run the scenarios with the safety monitor and fail-closed velocity "
+            "gate enabled, fed by the simulated SafetyStatus source"
+        ),
+    )
     args = parser.parse_args()
 
     prereqs = check_prerequisites()
@@ -451,7 +498,9 @@ def main() -> int:
     if not generate_artifacts():
         return EXIT_SIM_CRASH
 
-    exit_code, _ = run_scenarios(runs=args.runs, timeout_sec=args.timeout)
+    exit_code, _ = run_scenarios(
+        runs=args.runs, timeout_sec=args.timeout, safety_gate=args.safety_gate
+    )
     return exit_code
 
 
