@@ -243,6 +243,21 @@ def stop_simulation(sim_proc: subprocess.Popen | None):
     time.sleep(1.5)
 
 
+def simulation_is_ready(setup_file: Path) -> bool:
+    """Return True only when a live Nav2 stack answers on the ROS graph.
+
+    ``ros2 action list`` can still show endpoints from a stack that was stopped
+    a moment ago, because the ROS discovery cache keeps them for a while. Ask
+    the lifecycle node itself, with a timeout, so a stale entry never makes the
+    suite skip its own simulation launch.
+    """
+    lc_check = subprocess.run(
+        ["bash", "-c", f"source {setup_file} && timeout 10 ros2 lifecycle get /bt_navigator"],
+        capture_output=True, text=True,
+    )
+    return "active" in lc_check.stdout.lower()
+
+
 def run_scenarios(
     runs: int = 3, timeout_sec: int = 480, safety_gate: bool = False
 ) -> tuple[int, bool]:
@@ -261,12 +276,16 @@ def run_scenarios(
     urdf_file = gen_dir / "ref-amr-diff-v1_gazebo.urdf"
     metrics_file = gen_dir / "scenario_metrics.json"
 
-    # Check if simulation is already running externally
+    # Reuse an external simulation only when it is still alive and active
     check_act = subprocess.run(
         ["bash", "-c", f"source {setup_file} && ros2 action list"],
         capture_output=True, text=True,
     )
-    sim_already_running = "/navigate_to_pose" in check_act.stdout
+    action_listed = "/navigate_to_pose" in check_act.stdout
+    sim_already_running = action_listed and simulation_is_ready(setup_file)
+    if action_listed and not sim_already_running:
+        print("Found stale Nav2 endpoints from an earlier stack; clearing them and starting a fresh simulation.")
+        stop_simulation(None)
 
     scenarios = [
         {"id": "scenario_1_straight_aisle", "name": "Straight Corridor Navigation", "target": [-7.0, 0.0, -1.57]},

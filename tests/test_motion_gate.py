@@ -250,6 +250,12 @@ class WiringTests(unittest.TestCase):
         self.assertIn("--safety-gate", runner)
         self.assertIn("safety_gate:=True", runner)
 
+    def test_runner_checks_that_a_reused_stack_is_alive(self):
+        runner = self.read("tools/run_scenarios.py")
+        self.assertIn("def simulation_is_ready", runner)
+        self.assertIn("action_listed and simulation_is_ready", runner)
+        self.assertIn("ros2 lifecycle get /bt_navigator", runner)
+
     def test_ci_runs_the_scenarios_with_the_gate(self):
         workflow = self.read(".github/workflows/checks.yml")
         self.assertIn("--safety-gate", workflow)
