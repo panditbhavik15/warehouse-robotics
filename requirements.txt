@@ -1,0 +1,5 @@
+# Runtime dependencies of the offline tools, tests and the facility library.
+# Exact pins for repeatable runs; the supported ranges are declared in
+# pyproject.toml. Bump deliberately (Dependabot opens the PRs).
+PyYAML==6.0.3
+jsonschema==4.26.0
