@@ -1,0 +1,14 @@
+Valtoryn Warehouse Robotics
+Copyright 2024-2025 Ram Bhogesara and contributors (upstream project)
+Copyright 2025 Bhavik Pandit (fork maintainer)
+
+This product includes software developed by Valtoryn Warehouse Robotics:
+  https://github.com/valtoryn/warehouse-robotics
+
+This repository is a fork of that project. Modifications made in this fork
+are tracked in the git history of https://github.com/panditbhavik15/warehouse-robotics.
+
+This product includes third-party software. See THIRD_PARTY_NOTICES.md
+for the list of dependencies and their licenses.
+
+Licensed under the Apache License, Version 2.0. See LICENSE.

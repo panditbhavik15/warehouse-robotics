@@ -76,4 +76,4 @@ The ROS 2 Jazzy and Gazebo Harmonic integration suites require a compatible Linu
 
 ## License
 
-Apache License 2.0. See [LICENSE](LICENSE). Third-party dependencies retain their own licenses; the dependency/license audit remains a release task.
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Third-party dependencies retain their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The dependency/license audit remains a release task. Safety and hardware liability: see [SAFETY_DISCLAIMER.md](SAFETY_DISCLAIMER.md).
