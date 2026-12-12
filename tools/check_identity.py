@@ -31,13 +31,11 @@ from __future__ import annotations
 
 import argparse
 import json
-import sys
 from pathlib import Path
 
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO_ROOT / "src"))
 
 def load_yaml(path: Path) -> dict:
     return yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -82,7 +80,7 @@ def firmware_in_range(firmware: str, firmware_range: str) -> bool:
     False — at gate C3 an identity we cannot verify is an identity we
     reject on the motion/safety path.
     """
-    import check_config  # same-directory tool; lazy so yaml-only use stays light
+    from valtoryn_tooling import check_config  # lazy so yaml-only use stays light
 
     if check_config.parse_range(str(firmware_range)) is None:
         return False

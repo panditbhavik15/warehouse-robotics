@@ -6,20 +6,18 @@ Requires PyYAML and jsonschema (same as tools/check_config.py).
 """
 from __future__ import annotations
 
-import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "tools"))
 
-import check_config  # noqa: E402
-import check_interfaces  # noqa: E402
-import gen_launch  # noqa: E402
-import gen_urdf  # noqa: E402
-import simulate_kinematics  # noqa: E402
+from valtoryn_tooling import check_config  # noqa: E402
+from valtoryn_tooling import check_interfaces  # noqa: E402
+from valtoryn_tooling import gen_launch  # noqa: E402
+from valtoryn_tooling import gen_urdf  # noqa: E402
+from valtoryn_tooling import simulate_kinematics  # noqa: E402
 import yaml  # noqa: E402
 
 

@@ -2,12 +2,10 @@
 """Zone tests along whole lanes, not one midpoint sample (QA audit #77)."""
 from __future__ import annotations
 
-import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src" / "valtoryn_facility"))
 
 from valtoryn_facility.facility_model import (  # noqa: E402
     FacilityMap,

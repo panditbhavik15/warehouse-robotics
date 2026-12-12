@@ -2,13 +2,11 @@
 """Daemon fail-closed behaviour (QA audit #62)."""
 from __future__ import annotations
 
-import sys
 import time
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src" / "valtoryn_drive"))
 
 from valtoryn_drive.daemon import DriveDaemon, JointSpec  # noqa: E402
 

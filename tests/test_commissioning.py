@@ -15,17 +15,15 @@ from __future__ import annotations
 import json
 import math
 import random
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "tools"))
 
-import allan_variance as av  # noqa: E402
-import check_params  # noqa: E402
-import umbmark  # noqa: E402
+from valtoryn_tooling import allan_variance as av  # noqa: E402
+from valtoryn_tooling import check_params  # noqa: E402
+from valtoryn_tooling import umbmark  # noqa: E402
 
 
 class AllanVarianceTests(unittest.TestCase):

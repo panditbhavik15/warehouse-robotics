@@ -3,16 +3,12 @@
 from __future__ import annotations
 
 import json
-import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "tests"))
-sys.path.insert(0, str(ROOT / "src" / "valtoryn_facility"))
-sys.path.insert(0, str(ROOT / "tools"))
 
-from test_vda_mqtt import FakeMqtt, InboundOrderTest, make_gateway  # noqa: E402
+from tests.test_vda_mqtt import FakeMqtt, InboundOrderTest, make_gateway  # noqa: E402
 from valtoryn_facility.api import OrderService  # noqa: E402
 from valtoryn_facility.coordinator import FleetCoordinator  # noqa: E402
 from valtoryn_facility.facility_model import load_facility  # noqa: E402
@@ -21,8 +17,7 @@ from valtoryn_facility.vda_mqtt import (  # noqa: E402
     order_topic,
     state_topic,
 )
-from run_fleet_sim import build_fleet  # noqa: E402
-
+from valtoryn_tooling.run_fleet_sim import build_fleet  # noqa: E402
 order = InboundOrderTest()._order
 
 

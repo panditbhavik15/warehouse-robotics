@@ -35,10 +35,8 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src" / "valtoryn_drive"))
-sys.path.insert(0, str(ROOT / "tools"))
 
-from simulate_kinematics import DiffDriveParams, DiffDriveSimulator  # noqa: E402
+from valtoryn_tooling.simulate_kinematics import DiffDriveParams, DiffDriveSimulator  # noqa: E402
 from valtoryn_drive.daemon import DriveDaemon, JointSpec  # noqa: E402
 
 

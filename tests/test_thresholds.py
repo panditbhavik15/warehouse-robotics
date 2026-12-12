@@ -9,7 +9,6 @@ from __future__ import annotations
 import copy
 import io
 import json
-import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -18,9 +17,8 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "tools"))
 
-import check_thresholds as ct  # noqa: E402
+from valtoryn_tooling import check_thresholds as ct  # noqa: E402
 
 
 def _registry() -> dict:

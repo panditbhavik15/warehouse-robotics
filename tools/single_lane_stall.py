@@ -42,7 +42,6 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src" / "valtoryn_facility"))
 
 from valtoryn_facility.coordinator import FleetCoordinator, OrderState  # noqa: E402
 from valtoryn_facility.dispatch import Capability, OrderRequest, RobotState  # noqa: E402

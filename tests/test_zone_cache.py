@@ -2,13 +2,11 @@
 """Zone-derived routing data is cached but never stale (issue #80)."""
 from __future__ import annotations
 
-import sys
 import unittest
 from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src" / "valtoryn_facility"))
 
 from valtoryn_facility import facility_model  # noqa: E402
 from valtoryn_facility.facility_model import FacilityZone, load_facility  # noqa: E402

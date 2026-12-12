@@ -2,12 +2,10 @@
 """The daemon refuses an unvalidated physical bus unless told otherwise (#67, #73)."""
 from __future__ import annotations
 
-import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src" / "valtoryn_drive"))
 
 from valtoryn_drive import daemon_cli  # noqa: E402
 from valtoryn_drive.daemon import DriveDaemon, JointSpec  # noqa: E402

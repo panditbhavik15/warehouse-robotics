@@ -10,12 +10,10 @@ Run: python -m unittest tests.test_motion_gate -v
 """
 from __future__ import annotations
 
-import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src" / "valtoryn_safety"))
 
 from valtoryn_safety.motion_gate import (  # noqa: E402
     REASON_ALLOW,

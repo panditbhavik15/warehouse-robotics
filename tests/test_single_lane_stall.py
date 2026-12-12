@@ -9,16 +9,13 @@ resolve (otherwise A would not be stalled at all).
 from __future__ import annotations
 
 import json
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src" / "valtoryn_facility"))
-sys.path.insert(0, str(ROOT / "tools"))
 
-import single_lane_stall as sls  # noqa: E402
+from valtoryn_tooling import single_lane_stall as sls  # noqa: E402
 from valtoryn_facility.facility_model import load_facility  # noqa: E402
 
 

@@ -2,12 +2,10 @@
 """Goal-lifecycle regression tests (QA audit #101: #102, #103, #105)."""
 from __future__ import annotations
 
-import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src" / "valtoryn_facility"))
 
 from valtoryn_facility.goal_tracker import (  # noqa: E402
     ADVANCE,

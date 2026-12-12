@@ -47,8 +47,6 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src" / "valtoryn_facility"))
-sys.path.insert(0, str(ROOT / "tools"))
 
 from valtoryn_facility.api import OrderService, make_server  # noqa: E402
 from valtoryn_facility.coordinator import FleetCoordinator, OrderState  # noqa: E402
@@ -56,8 +54,7 @@ from valtoryn_facility.dispatch import OrderRequest  # noqa: E402
 from valtoryn_facility.facility_model import load_facility  # noqa: E402
 from valtoryn_facility.sim import FleetSimulator  # noqa: E402
 
-from run_fleet_sim import build_fleet  # noqa: E402
-
+from valtoryn_tooling.run_fleet_sim import build_fleet  # noqa: E402
 MOVE_CAPABILITIES = ("navigation.autonomous", "traffic.route_following")
 STATIONS = (
     ("pick_1", "drop_1"),

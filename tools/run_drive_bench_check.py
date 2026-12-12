@@ -51,7 +51,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src" / "valtoryn_drive"))
 
 from valtoryn_drive import canopen as co  # noqa: E402
 from valtoryn_drive.canopen import CanFrame  # noqa: E402

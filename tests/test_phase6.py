@@ -8,20 +8,17 @@ from __future__ import annotations
 import contextlib
 import io
 import json
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "tools"))
-sys.path.insert(0, str(ROOT / "src" / "valtoryn_facility"))
 
-import check_config  # noqa: E402
-import check_identity  # noqa: E402
-import eval_run  # noqa: E402
-import gen_urdf  # noqa: E402
-import site_pilot_eval  # noqa: E402
+from valtoryn_tooling import check_config  # noqa: E402
+from valtoryn_tooling import check_identity  # noqa: E402
+from valtoryn_tooling import eval_run  # noqa: E402
+from valtoryn_tooling import gen_urdf  # noqa: E402
+from valtoryn_tooling import site_pilot_eval  # noqa: E402
 import yaml  # noqa: E402
 from valtoryn_facility import exporters  # noqa: E402
 

@@ -14,12 +14,10 @@ Run: python -m unittest discover -s tests -v
 """
 from __future__ import annotations
 
-import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src" / "valtoryn_lifecycle"))
 
 from valtoryn_lifecycle.lifecycle_supervisor import (  # noqa: E402
     DiagnosticLevel,

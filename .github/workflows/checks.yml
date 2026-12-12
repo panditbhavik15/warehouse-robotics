@@ -29,6 +29,13 @@ jobs:
       - name: Install config-validator dependencies
         run: pip install -r requirements-ci.txt
 
+      # The tools and tests import the workspace packages by name (issue #96),
+      # so install them editable instead of editing sys.path in every file.
+      - name: Install the workspace packages (editable)
+        run: >-
+          pip install --no-deps -e ./src/valtoryn_facility -e ./src/valtoryn_drive
+          -e ./src/valtoryn_lifecycle -e ./src/valtoryn_safety -e .
+
       - name: Lint (pyflakes rules)
         run: ruff check .
 

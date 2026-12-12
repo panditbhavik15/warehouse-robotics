@@ -2,16 +2,14 @@
 """URDF inertial parameters derive from geometry (issue #83)."""
 from __future__ import annotations
 
-import sys
 import unittest
 from pathlib import Path
 
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "tools"))
 
-import gen_urdf  # noqa: E402
+from valtoryn_tooling import gen_urdf  # noqa: E402
 
 CONFIG = ROOT / "config" / "robots" / "ref-amr-diff-v1.yaml"
 

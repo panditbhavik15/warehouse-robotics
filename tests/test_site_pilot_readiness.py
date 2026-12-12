@@ -9,7 +9,6 @@ from __future__ import annotations
 import copy
 import io
 import json
-import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -18,9 +17,8 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "tools"))
 
-import site_pilot_readiness as spr  # noqa: E402
+from valtoryn_tooling import site_pilot_readiness as spr  # noqa: E402
 
 TEMPLATE = ROOT / "config" / "e4" / "site-pilot-template.yaml"
 

@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 import math
-import sys
 import threading
 import unittest
 import urllib.error
@@ -20,9 +19,6 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src" / "valtoryn_facility"))
-sys.path.insert(0, str(ROOT / "tools"))
-sys.path.insert(0, str(ROOT / "tests"))
 
 from valtoryn_facility.api import API_PREFIX, OrderService, make_server  # noqa: E402
 from valtoryn_facility.coordinator import FleetCoordinator, OrderState  # noqa: E402
@@ -32,9 +28,8 @@ from valtoryn_facility.state_io import (  # noqa: E402
     coordinator_to_dict,
 )
 
-from run_fleet_sim import build_fleet  # noqa: E402
-from test_facility import move_order, robot  # noqa: E402
-
+from valtoryn_tooling.run_fleet_sim import build_fleet  # noqa: E402
+from tests.test_facility import move_order, robot  # noqa: E402
 MOVE_CAPS = ["navigation.autonomous", "traffic.route_following"]
 
 

@@ -2,13 +2,11 @@
 """Shared-secret resolution for the fleet bridge (issue #110)."""
 from __future__ import annotations
 
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src" / "valtoryn_facility"))
 
 from valtoryn_facility.auth_token import ENV_VAR, TokenError, resolve_token  # noqa: E402
 

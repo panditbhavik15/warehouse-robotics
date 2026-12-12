@@ -9,15 +9,12 @@ Run: python -m unittest tests.test_fleet_benchmark -v
 """
 from __future__ import annotations
 
-import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src" / "valtoryn_facility"))
-sys.path.insert(0, str(ROOT / "tools"))
 
-from benchmark_fleet import (  # noqa: E402
+from valtoryn_tooling.benchmark_fleet import (  # noqa: E402
     bench_api,
     bench_cycle,
     bench_dispatch,

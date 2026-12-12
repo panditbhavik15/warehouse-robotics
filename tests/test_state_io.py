@@ -11,15 +11,11 @@ Run: python -m unittest tests.test_state_io -v
 from __future__ import annotations
 
 import json
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src" / "valtoryn_facility"))
-sys.path.insert(0, str(ROOT / "tools"))
-sys.path.insert(0, str(ROOT / "tests"))
 
 from valtoryn_facility.api import OrderService  # noqa: E402
 from valtoryn_facility.coordinator import FleetCoordinator, OrderState  # noqa: E402
@@ -32,8 +28,7 @@ from valtoryn_facility.state_io import (  # noqa: E402
     save_state,
 )
 
-from test_facility import move_order, robot  # noqa: E402
-
+from tests.test_facility import move_order, robot  # noqa: E402
 
 class StateIoTests(unittest.TestCase):
     def setUp(self):

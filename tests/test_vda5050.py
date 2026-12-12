@@ -7,12 +7,10 @@ live-master interoperability claim (gate G-E remains open).
 from __future__ import annotations
 
 import json
-import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src" / "valtoryn_facility"))
 
 import jsonschema  # noqa: E402
 

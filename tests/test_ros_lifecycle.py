@@ -42,7 +42,6 @@ if HAS_ROS:
     except ImportError:
         HAS_ROS = False
 
-sys.path.insert(0, str(ROOT / "src" / "valtoryn_lifecycle"))
 from valtoryn_lifecycle.lifecycle_supervisor import (  # noqa: E402
     DiagnosticLevel,
     LifecycleState,

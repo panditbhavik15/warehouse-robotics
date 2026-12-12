@@ -40,8 +40,6 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src" / "valtoryn_facility"))
-sys.path.insert(0, str(ROOT / "tools"))
 
 from valtoryn_facility.api import (  # noqa: E402
     API_PREFIX,
@@ -54,8 +52,7 @@ from valtoryn_facility.coordinator import FleetCoordinator  # noqa: E402
 from valtoryn_facility.facility_model import load_facility  # noqa: E402
 from valtoryn_facility.state_io import load_state  # noqa: E402
 
-from run_fleet_sim import build_fleet  # noqa: E402
-
+from valtoryn_tooling.run_fleet_sim import build_fleet  # noqa: E402
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)

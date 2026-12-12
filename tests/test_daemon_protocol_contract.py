@@ -21,14 +21,12 @@ from __future__ import annotations
 
 import json
 import socket
-import sys
 import threading
 import time
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src" / "valtoryn_drive"))
 
 from valtoryn_drive.daemon import DriveDaemon, JointSpec  # noqa: E402
 

@@ -31,4 +31,10 @@ vda-mqtt = ["paho-mqtt>=2.0,<3.0"]
 dev = ["ruff>=0.16,<0.17"]
 
 [tool.setuptools]
-packages = []
+# The offline tools are installed as one small package, `valtoryn_tooling`,
+# backed by the `tools/` directory. Tests and other modules import them by
+# package name, so no `sys.path` changes are needed.
+packages = ["valtoryn_tooling"]
+
+[tool.setuptools.package-dir]
+valtoryn_tooling = "tools"

@@ -2,7 +2,6 @@
 """A route may only be completed after its final node is reported (issue #37)."""
 from __future__ import annotations
 
-import sys
 import threading
 import unittest
 import json
@@ -11,10 +10,8 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src" / "valtoryn_facility"))
-sys.path.insert(0, str(ROOT / "tools"))
 
-from run_fleet_sim import MOVE_CAPABILITIES, build_fleet  # noqa: E402
+from valtoryn_tooling.run_fleet_sim import MOVE_CAPABILITIES, build_fleet  # noqa: E402
 from valtoryn_facility.api import API_PREFIX, OrderService, make_server  # noqa: E402
 from valtoryn_facility.coordinator import FleetCoordinator, OrderState  # noqa: E402
 from valtoryn_facility.dispatch import OrderRequest  # noqa: E402

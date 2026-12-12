@@ -11,7 +11,6 @@ Run: python -m unittest tests.test_fleet_api -v
 from __future__ import annotations
 
 import json
-import sys
 import threading
 import time
 import unittest
@@ -21,8 +20,6 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src" / "valtoryn_facility"))
-sys.path.insert(0, str(ROOT / "tools"))
 
 from valtoryn_facility.api import (  # noqa: E402
     API_PREFIX,
@@ -32,8 +29,7 @@ from valtoryn_facility.api import (  # noqa: E402
 from valtoryn_facility.coordinator import FleetCoordinator, OrderState  # noqa: E402
 from valtoryn_facility.facility_model import load_facility  # noqa: E402
 
-from run_fleet_sim import build_fleet  # noqa: E402
-
+from valtoryn_tooling.run_fleet_sim import build_fleet  # noqa: E402
 MOVE_CAPS = ["navigation.autonomous", "traffic.route_following"]
 
 

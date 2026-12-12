@@ -61,6 +61,13 @@ Robot geometry, drivetrain parameters, and component choices include estimates a
 
 **Requirements.** Python 3.10 or newer for the offline tools and tests (CI uses 3.12; ROS 2 Jazzy ships 3.12; a static scan with `vermin` put the code's minimum at 3.9, and 3.10 is the supported floor). `pyproject.toml` declares that floor and the dependency ranges; `requirements.txt` pins the runtime versions and `requirements-ci.txt` adds the linter: `pip install -r requirements-ci.txt`. `paho-mqtt` is needed only to run the VDA 5050 gateway against a real broker (the `vda-mqtt` extra), and `python-can` only for a SocketCAN bus.
 
+Install the workspace packages once, so the tools and tests import by package name. No `sys.path` edits are needed:
+
+```bash
+pip install --no-deps -e ./src/valtoryn_facility -e ./src/valtoryn_drive \
+  -e ./src/valtoryn_lifecycle -e ./src/valtoryn_safety -e .
+```
+
 From the repository root:
 
 ```bash

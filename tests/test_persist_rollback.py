@@ -2,17 +2,14 @@
 """A failed state write rolls the change back and returns 503 (issue #55)."""
 from __future__ import annotations
 
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src" / "valtoryn_facility"))
-sys.path.insert(0, str(ROOT / "tools"))
 
-from run_fleet_sim import MOVE_CAPABILITIES, build_fleet  # noqa: E402
+from valtoryn_tooling.run_fleet_sim import MOVE_CAPABILITIES, build_fleet  # noqa: E402
 from valtoryn_facility import api  # noqa: E402
 from valtoryn_facility.api import ApiError, OrderService  # noqa: E402
 from valtoryn_facility.coordinator import FleetCoordinator, OrderState  # noqa: E402

@@ -13,13 +13,10 @@ Run: python -m unittest discover -s tests -v
 """
 from __future__ import annotations
 
-import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src" / "valtoryn_facility"))
-sys.path.insert(0, str(ROOT / "tools"))
 
 from valtoryn_facility.coordinator import (  # noqa: E402
     FleetCoordinator,
@@ -49,7 +46,7 @@ from valtoryn_facility.facility_model import (  # noqa: E402
 )
 from valtoryn_facility.sim import FleetSimulator  # noqa: E402
 
-import check_facility  # noqa: E402
+from valtoryn_tooling import check_facility  # noqa: E402
 
 FACILITY_PATH = ROOT / "facilities" / "warehouse_ref.yaml"
 MOVE_CAPS = ("navigation.autonomous", "traffic.route_following")

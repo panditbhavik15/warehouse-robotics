@@ -13,15 +13,12 @@ Run: python -m unittest tests.test_drive_bench -v
 from __future__ import annotations
 
 import json
-import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src" / "valtoryn_drive"))
-sys.path.insert(0, str(ROOT / "tools"))
 
 from valtoryn_drive import canopen as co  # noqa: E402
 from valtoryn_drive.canopen import CanFrame  # noqa: E402
@@ -43,7 +40,7 @@ from valtoryn_drive.virtual_drive import (  # noqa: E402
     VirtualCiA402Drive,
 )
 
-import run_drive_bench_check as bench  # noqa: E402
+from valtoryn_tooling import run_drive_bench_check as bench  # noqa: E402
 
 EDS_PATH = ROOT / "config" / "drives" / "ref-amr-diff-v1.yaml"
 

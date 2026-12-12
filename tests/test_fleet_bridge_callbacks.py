@@ -15,8 +15,6 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src" / "valtoryn_facility"))
-sys.path.insert(0, str(ROOT / "tools"))
 
 
 def _install_ros_stubs() -> None:
@@ -41,8 +39,8 @@ def _install_ros_stubs() -> None:
 
 _install_ros_stubs()
 
-import fleet_ros_bridge as bridge  # noqa: E402
-from run_fleet_sim import MOVE_CAPABILITIES, build_fleet  # noqa: E402
+from valtoryn_tooling import fleet_ros_bridge as bridge  # noqa: E402
+from valtoryn_tooling.run_fleet_sim import MOVE_CAPABILITIES, build_fleet  # noqa: E402
 from valtoryn_facility.coordinator import FleetCoordinator, OrderState  # noqa: E402
 from valtoryn_facility.dispatch import OrderRequest  # noqa: E402
 from valtoryn_facility.facility_model import load_facility  # noqa: E402

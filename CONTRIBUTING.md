@@ -15,7 +15,15 @@ Before making a change:
 
 ## Local validation
 
-For documentation, configuration, facility, and Python changes, run the applicable checks:
+For documentation, configuration, facility, and Python changes, install the workspace packages once, then run the applicable checks:
+
+```bash
+pip install -r requirements-ci.txt
+pip install --no-deps -e ./src/valtoryn_facility -e ./src/valtoryn_drive \
+  -e ./src/valtoryn_lifecycle -e ./src/valtoryn_safety -e .
+```
+
+The editable install puts `valtoryn_tooling` (the `tools/` directory) and the library packages on the import path. The tools and tests then import by package name, without `sys.path` edits.
 
 ```bash
 python tools/check_docs.py

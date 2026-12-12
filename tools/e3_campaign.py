@@ -47,9 +47,8 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import eval_run  # noqa: E402
+from valtoryn_tooling import eval_run  # noqa: E402
 
 SCHEMA_PATH = ROOT / "schemas" / "e3-campaign.schema.json"
 DEFAULT_THRESHOLDS = ROOT / "config" / "thresholds" / "f-dimensions.yaml"

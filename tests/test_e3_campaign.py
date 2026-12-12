@@ -12,7 +12,6 @@ import io
 import json
 import math
 import statistics
-import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -21,9 +20,8 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "tools"))
 
-import e3_campaign as ec  # noqa: E402
+from valtoryn_tooling import e3_campaign as ec  # noqa: E402
 
 TEMPLATE = ROOT / "config" / "e3" / "campaign-template.yaml"
 

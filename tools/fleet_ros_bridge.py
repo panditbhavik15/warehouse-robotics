@@ -38,7 +38,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src" / "valtoryn_facility"))
 
 import rclpy  # noqa: E402
 from geometry_msgs.msg import Point32, PoseStamped  # noqa: E402

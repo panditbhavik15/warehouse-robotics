@@ -3,17 +3,14 @@
 from __future__ import annotations
 
 import json
-import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src" / "valtoryn_facility"))
-sys.path.insert(0, str(ROOT / "tools"))
 
-from run_fleet_sim import build_fleet  # noqa: E402
+from valtoryn_tooling.run_fleet_sim import build_fleet  # noqa: E402
 from valtoryn_facility.api import FleetApiServer, OrderService  # noqa: E402
 from valtoryn_facility.coordinator import FleetCoordinator  # noqa: E402
 from valtoryn_facility.facility_model import load_facility  # noqa: E402
